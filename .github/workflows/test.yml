@@ -67,12 +67,44 @@ jobs:
         run: cargo test --workspace --no-fail-fast
 
       - name: Start upterm debug session after failure
+        id: upterm
         if: ${{ steps.first-test.outcome == 'failure' }}
         uses: owenthereal/action-upterm@v2
         with:
           limit-access-to-actor: true
           full-access: true
           wait-timeout-minutes: 20
+          detached: true
+
+      - name: Publish upterm connection info to artifact
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outputs.ssh-command != '' }}
+        shell: pwsh
+        env:
+          UPTERM_SSH: ${{ steps.upterm.outputs.ssh-command }}
+          UPTERM_JOIN: ${{ steps.upterm.outputs.join-command }}
+          UPTERM_CONFIG: ${{ steps.upterm.outputs.ssh-config }}
+        run: |
+          New-Item -ItemType Directory -Force -Path upterm-info | Out-Null
+          "SSH=$env:UPTERM_SSH`nJOIN=$env:UPTERM_JOIN`nCONFIG=`n$env:UPTERM_CONFIG" | Set-Content -Encoding utf8 upterm-info/connection.txt
+          Get-Content upterm-info/connection.txt
+
+      - name: Upload upterm connection artifact
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outputs.ssh-command != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: upterm-connection
+          path: upterm-info/connection.txt
+
+      - name: Wait for debug session to touch continue
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outputs.ssh-command != '' }}
+        shell: pwsh
+        run: |
+          $continue = Join-Path $env:GITHUB_WORKSPACE 'continue'
+          $deadline = (Get-Date).AddMinutes(30)
+          while (-not (Test-Path -LiteralPath $continue)) {
+            if ((Get-Date) -gt $deadline) { throw 'Timed out waiting for debug session to touch continue' }
+            Start-Sleep -Seconds 2
+          }
 
       - name: Verify workspace tests after debug session
         if: ${{ steps.first-test.outcome == 'failure' }}
