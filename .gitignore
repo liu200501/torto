@@ -1,0 +1,28 @@
+/target/
+/test-data/
+/dist/
+/tmp/
+*.epub
+*.profraw
+.DS_Store
+watchexec-preview*.log
+
+# Android generated files and local signing material
+/apps/android/.gradle/
+/apps/android/.kotlin/
+/apps/android/**/build/
+/apps/android/local.properties
+/apps/android/key.properties
+*.jks
+*.keystore
+
+# iOS generated Rust bindings, binaries and local Xcode state
+/apps/ios/Generated/
+/apps/ios/build/
+/apps/ios/build-device/
+xcuserdata/
+
+# Synthetic Android device-test fixture, not a user book.
+!/apps/android/app/src/androidTest/assets/reader-interactions.epub
+
+/apps/ios/Torto.xcodeproj/

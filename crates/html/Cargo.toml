@@ -1,0 +1,18 @@
+[package]
+name = "rebook-html"
+description = "Shared HTML/CSS to format-neutral reading IR parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cssparser = "0.37"
+color = "0.3"
+rebook-publication = { path = "../publication" }
+roxmltree.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

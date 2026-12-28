@@ -1,0 +1,46 @@
+[package]
+name = "rebook-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+data-url = "0.3"
+anyrender.workspace = true
+arc-swap = "1.9.2"
+anyrender_vello_cpu = { version = "0.18.0", default-features = false }
+base64.workspace = true
+blake3.workspace = true
+bincode = "1.3.3"
+crc32fast.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+fontdb.workspace = true
+skrifa = "0.48.0"
+hayro.workspace = true
+image.workspace = true
+kurbo.workspace = true
+pdf-writer = "0.16"
+libchm.workspace = true
+quick-xml.workspace = true
+read-fonts.workspace = true
+rebook-html = { path = "../html" }
+rebook-layout = { path = "../layout" }
+rebook-renderer = { path = "../renderer" }
+rebook-publication = { path = "../publication" }
+resvg.workspace = true
+roxmltree.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha1 = { version = "0.10.6", default-features = false }
+thiserror.workspace = true
+zip.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true

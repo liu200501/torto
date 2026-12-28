@@ -1,0 +1,223 @@
+name: Linux desktop preview
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing stable or prerelease tag to publish Linux packages for (optional)'
+        required: false
+        type: string
+      package_revision:
+        description: 'Linux-only rebuild from main for this version (optional package revision, starting at 2)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref_type == 'branch' && inputs.release_tag == '') }}
+
+env:
+  PACKAGE_REVISION: ${{ inputs.package_revision }}
+  RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      tag_commit: ${{ steps.source.outputs.tag_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ !inputs.package_revision && inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate version and pin all package jobs to the same commit
+        id: source
+        run: |
+          set -euo pipefail
+          if [[ -n "$PACKAGE_REVISION" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && -n "$RELEASE_TAG" && "$PACKAGE_REVISION" =~ ^([2-9]|[1-9][0-9]{1,5})$ ]]
+          fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            python3 scripts/release_version.py version --tag "$RELEASE_TAG"
+            tag_commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            if [[ -n "$PACKAGE_REVISION" ]]; then
+              git merge-base --is-ancestor "$tag_commit" HEAD
+            else
+              test "$(git rev-parse HEAD)" = "$tag_commit"
+            fi
+            echo "tag_commit=$tag_commit" >> "$GITHUB_OUTPUT"
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test*release*.py'
+      - name: Install native build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev fonts-noto-cjk fonts-noto-color-emoji
+      - run: python3 -m unittest discover -s scripts -p 'test*release*.py'
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
+
+  package:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    container: rust:1.97.1-bookworm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Install native build and metadata tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libfontconfig1-dev desktop-file-utils appstream \
+            rpm cpio squashfs-tools flatpak ostree python3 curl ca-certificates
+      - run: cargo build --locked --release -p rebook-desktop --bin torto
+      - run: scripts/package-linux.sh
+      - run: scripts/test-linux-packages.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}-preview
+          path: target/linux/*
+          if-no-files-found: error
+
+  smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # A manual rebuild can use corrected smoke checks from the workflow revision.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-${{ matrix.arch }}-preview
+          path: packages
+      - name: Verify and install test package
+        run: |
+          (cd packages && sha256sum -c ./*.sha256)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./packages/*.deb dbus-x11 weston xvfb xauth openbox xdotool wmctrl mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji
+      - name: Exercise native X11, Wayland and single-instance startup
+        run: timeout 300 dbus-run-session -- scripts/smoke/linux.sh /usr/bin/torto "$RUNNER_TEMP/torto-linux"
+      - name: Exercise distribution packages and AppImage
+        run: |
+          chmod +x packages/*.AppImage
+          node scripts/smoke/fixtures.mjs "$RUNNER_TEMP/books"
+          distros=(ubuntu:22.04 fedora:43)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            distros+=(ubuntu:24.04 ubuntu:26.04 debian:trixie-slim)
+          fi
+          for distro in "${distros[@]}"; do
+            echo "Testing $distro"
+            docker run --rm -v "$PWD/packages:/packages:ro" -v "$RUNNER_TEMP/books:/books:ro" \
+              -v "$PWD/scripts/smoke/linux-install.sh:/test.sh:ro" "$distro" bash /test.sh
+          done
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: linux-${{ matrix.arch }}-smoke
+          path: |
+            ${{ runner.temp }}/torto-linux/*.log
+            ${{ runner.temp }}/torto-linux/*/result.json
+
+  arch-recipe:
+    needs: [source, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-*-preview
+          merge-multiple: true
+          path: packages
+      - name: Check the recipe against the actual release archives
+        run: |
+          (cd packages && sha256sum -c ./*.sha256)
+          scripts/package-arch.sh packages
+          docker run --rm -v "$PWD/packages:/packages:ro" -v "$PWD/target/arch:/recipe:ro" \
+            archlinux:base-devel bash -ec '
+              useradd -m builder
+              cd /home/builder
+              cp /recipe/PKGBUILD /packages/*.tar.gz .
+              runuser -u builder -- makepkg --printsrcinfo >.SRCINFO
+              runuser -u builder -- makepkg --nodeps --noconfirm >&2
+              cat .SRCINFO
+            ' >target/arch/.SRCINFO
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-arch-recipe
+          path: target/arch/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    name: Publish Linux packages to GitHub
+    if: >-
+      github.repository == 'TortoTech/torto' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''))
+    needs: [source, tests, package, smoke, arch-recipe]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-*-preview
+          path: dist/linux
+          merge-multiple: true
+      - name: Publish verified installers and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_COMMIT: ${{ needs.source.outputs.tag_commit }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$TAG_COMMIT"
+          python3 scripts/publish_linux_release.py "$RELEASE_TAG" --directory dist/linux

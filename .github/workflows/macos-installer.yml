@@ -1,0 +1,361 @@
+name: Build macOS installers
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag to publish rebuilt installers to (optional)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-installers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-macos-installer:
+    name: Build macOS DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+
+    env:
+      CARGO_BUNDLE_VERSION: "0.11.0"
+      CARGO_INCREMENTAL: "0"
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      RUSTC_WRAPPER: "sccache"
+      SCCACHE_GHA_ENABLED: "true"
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Use workflow signing and smoke scripts for tagged rebuild
+        if: inputs.release_tag != ''
+        run: |
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}" -- scripts/smoke/macos-portable.py
+          # Older tags have the original single-binary signing and test protocol.
+          if [[ -f crates/macos-updater/Cargo.toml ]]; then
+            git checkout "${{ github.sha }}" -- scripts/macos-signing.sh scripts/smoke/macos-update.py
+          fi
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-macos-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-macos-
+
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+        with:
+          version: "v0.16.0"
+
+      - name: Add Rust target
+        run: rustup target add "${{ matrix.target }}"
+
+      - name: Validate tag and package version
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package_version="$(python3 scripts/release_version.py version --tag "$RELEASE_TAG")"
+          git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null
+          echo "TORTO_VERSION=$package_version" >> "$GITHUB_ENV"
+          echo "version=$package_version" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        run: cargo test --locked --workspace --target "${{ matrix.target }}"
+
+      - name: Reclaim test build space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleaning test artifacts:"
+          df -h .
+          cargo clean --target "${{ matrix.target }}"
+          echo "Disk usage after cleaning test artifacts:"
+          df -h .
+
+      - name: Restore cargo-bundle
+        id: cargo-bundle-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-macos-${{ matrix.arch }}-${{ env.CARGO_BUNDLE_VERSION }}
+
+      - name: Install cargo-bundle
+        if: steps.cargo-bundle-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-bundle --version "$CARGO_BUNDLE_VERSION" --locked
+
+      - name: Import Developer ID certificate
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_REQUIRE_SIGNED_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '') && '1' || '0' }}
+        run: bash scripts/macos-signing.sh import
+
+      - name: Build and verify application bundle
+        env:
+          LEGACY_REBUILD: ${{ inputs.release_tag != '' && '1' || '0' }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          CARGO_PROFILE_RELEASE_DEBUG: "1"
+          CARGO_PROFILE_RELEASE_STRIP: "none"
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "packed"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          packages=(--package rebook-desktop)
+          if [[ -f crates/macos-updater/Cargo.toml ]]; then
+            packages+=(--package rebook-macos-updater)
+          elif [[ "$LEGACY_REBUILD" != 1 ]]; then
+            echo "Missing macOS updater crate" >&2
+            exit 1
+          fi
+          cargo build --locked --release "${packages[@]}" --target "$TARGET"
+          CARGO_BUNDLE_SKIP_BUILD=1 cargo bundle \
+            --release \
+            --package rebook-desktop \
+            --format osx \
+            --target "$TARGET"
+
+          app_bundle="target/$TARGET/release/bundle/osx/Torto.app"
+          executable="$app_bundle/Contents/MacOS/torto"
+          if [[ ! -x "$executable" ]]; then
+            echo "Bundled executable is missing: $executable" >&2
+            exit 1
+          fi
+
+          file "$executable" | grep -F "$ARCH"
+          xcrun actool \
+            --compile "$app_bundle/Contents/Resources" \
+            --platform macosx \
+            --minimum-deployment-target 15.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist "$RUNNER_TEMP/assetcatalog_generated_info.plist" \
+            assets/macos/AppIcon.xcassets
+          test -f "$app_bundle/Contents/Resources/Assets.car"
+          cp crates/math/LICENSE-NEWCM "$app_bundle/Contents/Resources/NewCM-LICENSE.txt"
+          python3 scripts/release_version.py macos --plist "$app_bundle/Contents/Info.plist"
+          plutil -lint "$app_bundle/Contents/Info.plist"
+          bash scripts/prepare-macos-symbols.sh "$executable" "dist/symbols/macos-$ARCH" "target/$TARGET/release/torto.dSYM"
+          bash scripts/macos-signing.sh sign "$app_bundle" "target/$TARGET/release/TortoUpdater"
+          if [[ -f crates/macos-updater/Cargo.toml ]]; then
+            file "$app_bundle/Contents/MacOS/TortoUpdater" | grep -F "$ARCH"
+            python3 scripts/smoke/macos-update.py "$app_bundle" --check-helper
+          fi
+          minimum_os=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app_bundle/Contents/Info.plist")
+          test "$minimum_os" = "15.0"
+          otool -L "$executable"
+
+      - name: Upload debug symbols
+        if: ${{ !cancelled() && hashFiles('dist/symbols/**/torto.dSYM.tar.gz') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Torto-debug-macos-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/symbols/macos-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Check macOS portable profile and external filesystem
+        timeout-minutes: 10
+        run: python3 scripts/smoke/macos-portable.py "target/${{ matrix.target }}/release/bundle/osx/Torto.app" --output "$RUNNER_TEMP/torto-portable-smoke"
+
+      - name: Build and verify DMG
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          TORTO_MACOS_UPDATE_SIGNING_KEY: ${{ secrets.TORTO_MACOS_UPDATE_SIGNING_KEY }}
+          MACOS_NOTARY_KEY_P8_BASE64: ${{ secrets.MACOS_NOTARY_KEY_P8_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_REQUIRE_SIGNED_RELEASE: "1"
+          CARGO_PROFILE_RELEASE_DEBUG: "1"
+          CARGO_PROFILE_RELEASE_STRIP: "none"
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "packed"
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_bundle="target/$TARGET/release/bundle/osx/Torto.app"
+
+          bash scripts/macos-signing.sh notarize "$app_bundle"
+
+          staging_dir="dist/dmg-root"
+          dmg_name="Torto-$TORTO_VERSION-macos-$ARCH.dmg"
+          dmg_path="dist/$dmg_name"
+          mkdir -p "$staging_dir"
+          ditto "$app_bundle" "$staging_dir/Torto.app"
+          ln -s /Applications "$staging_dir/Applications"
+
+          # The helper consumes the signed & notarized app directly, without mounting a DMG.
+          python3 scripts/package-macos-update.py "$app_bundle" dist "$TORTO_VERSION" "$ARCH"
+          cargo run --locked --release --package rebook-app-core --example sign-macos-update \
+            --target "$TARGET" -- "dist/Torto-$TORTO_VERSION-macos-$ARCH.zip" "$TORTO_VERSION"
+          smoke_input="$app_bundle"
+          if [[ ! -f crates/macos-updater/Cargo.toml ]]; then
+            smoke_input="target/$TARGET/release/torto"
+          fi
+          python3 scripts/smoke/macos-update.py "$smoke_input" "target/$TARGET/release/examples/sign-macos-update"
+
+          echo "Disk usage before cleaning release artifacts:"
+          df -h .
+          cargo clean --release --target "$TARGET"
+          echo "Disk usage before creating DMG:"
+          df -h .
+
+          # hdiutil can underestimate the filesystem space needed by -srcfolder,
+          # especially after accounting for per-file metadata and allocation blocks.
+          # Add proportional and fixed headroom; UDZO compresses the unused capacity.
+          dmg_source_kib="$(du -sk "$staging_dir" | awk '{print $1}')"
+          if ! [[ "$dmg_source_kib" =~ ^[0-9]+$ ]] || [[ "$dmg_source_kib" -le 0 ]]; then
+            echo "Unable to determine DMG staging size: $dmg_source_kib" >&2
+            exit 1
+          fi
+          dmg_capacity_kib=$((dmg_source_kib + dmg_source_kib / 2 + 262144))
+          echo "DMG staging size: ${dmg_source_kib} KiB; filesystem capacity: ${dmg_capacity_kib} KiB"
+
+          hdiutil create \
+            -volname "Torto" \
+            -srcfolder "$staging_dir" \
+            -size "${dmg_capacity_kib}k" \
+            -ov \
+            -format UDZO \
+            "$dmg_path"
+          bash scripts/macos-signing.sh sign-dmg "$dmg_path"
+          bash scripts/macos-signing.sh notarize "$dmg_path"
+          hdiutil verify "$dmg_path"
+          (cd dist && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
+
+      - name: Check startup from final DMG
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount_dir="$RUNNER_TEMP/torto-dmg"
+          install_dir="$RUNNER_TEMP/torto-install"
+          mkdir -p "$mount_dir" "$install_dir"
+          hdiutil attach "dist/Torto-$TORTO_VERSION-macos-${{ matrix.arch }}.dmg" -nobrowse -readonly -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir" || true' EXIT
+          ditto "$mount_dir/Torto.app" "$install_dir/Torto.app"
+          codesign --verify --deep --strict --verbose=2 "$install_dir/Torto.app"
+          node scripts/smoke/macos.mjs "$install_dir/Torto.app" "$RUNNER_TEMP/torto-smoke"
+
+      - name: Upload macOS verification diagnostics
+        if: always()
+        # Diagnostic transport failures must not invalidate successful builds/tests.
+        # Installer artifacts below remain mandatory.
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-startup-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/torto-smoke
+            ${{ runner.temp }}/torto-portable-smoke/**/result.json
+            ${{ runner.temp }}/torto-portable-smoke/**/console.log
+            ${{ runner.temp }}/torto-portable-smoke/**/logs/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload workflow artifact
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: Torto-${{ steps.version.outputs.version }}-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.sig.json
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Remove temporary signing keychain
+        if: always()
+        run: bash scripts/macos-signing.sh cleanup
+
+  publish-macos-installers:
+    name: Publish macOS installers
+    if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+    needs: build-macos-installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Torto-*-macos-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub release assets
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: ${{ inputs.release_tag || github.ref_name }}
+          prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
+          make_latest: ${{ contains(inputs.release_tag || github.ref_name, '-') && 'false' || 'legacy' }}
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.sig.json
+            dist/*.sha256
+          fail_on_unmatched_files: true
+          # Release notes are created once by the publishing flow. Asset jobs
+          # must not append a second generated changelog to an existing release.
+
+  mirror:
+    if: inputs.release_tag != ''
+    needs: publish-macos-installers
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/sync-gitee-release.yml
+    with:
+      tag: ${{ inputs.release_tag }}
+      artifact_pattern: Torto-*-macos-*
+    secrets:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
