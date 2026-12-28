@@ -106,6 +106,25 @@ pub(crate) fn arrange_focus_units(units: Vec<FocusUnit>, height:f32) -> Vec<Focu
     }
     output
 }
+/// Index of the focus unit containing an anchor; sentence units share a block node
+/// and must be distinguished by source text offset.
+pub(crate) fn focus_unit_index(units: &[FocusUnit], anchor: &SourceRange) -> Option<usize> {
+    units
+        .iter()
+        .position(|u| {
+            u.ranges.iter().any(|r| {
+                rebook_app_core::reading_text::source_range_contains_anchor(r, &anchor.start)
+            })
+        })
+        .or_else(|| {
+            units.iter().position(|u| {
+                u.ranges.iter().any(|r| {
+                    r.start.spine == anchor.start.spine && r.start.node == anchor.start.node
+                })
+            })
+        })
+}
+
 pub(crate) fn focus_units(s: &mut ReaderState) -> Result<Vec<FocusUnit>> {
     if !s.focus() { return Ok(vec![]); }
     let specs=focus_specs(s)?;

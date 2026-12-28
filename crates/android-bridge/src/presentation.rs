@@ -12,18 +12,10 @@ pub(crate) fn controls(s: &mut ReaderState) -> Result<Vec<ReadingControl>> {
         return Ok(vec![]);
     }
     let mut ranges = if s.focus() {
-        s.focus_units
-            .iter()
-            .find(|u| {
-                s.focus_anchor.as_ref().is_some_and(|a| {
-                    u.ranges.iter().any(|r| {
-                        r.start.spine == a.start.spine
-                            && r.start.node == a.start.node
-                            && r.start.text_offset <= a.start.text_offset
-                            && a.start.text_offset < r.end.text_offset
-                    })
-                })
-            })
+        s.focus_anchor
+            .as_ref()
+            .and_then(|a| crate::interactions::focus_unit_index(&s.focus_units, a))
+            .and_then(|index| s.focus_units.get(index))
             .map(|u| u.ranges.clone())
             .unwrap_or_default()
     } else {

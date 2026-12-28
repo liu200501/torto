@@ -1092,13 +1092,7 @@ fn page_info(s: &mut ReaderState, persist: bool) -> Result<PageInfo> {
     let index = s
         .focus_anchor
         .as_ref()
-        .and_then(|a| {
-            s.focus_units.iter().position(|u| {
-                u.ranges
-                    .iter()
-                    .any(|r| r.start.spine == a.start.spine && r.start.node == a.start.node)
-            })
-        })
+        .and_then(|a| interactions::focus_unit_index(&s.focus_units, a))
         .unwrap_or(0);
     s.focus_anchor = s
         .focus_units

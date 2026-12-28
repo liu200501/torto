@@ -79,11 +79,7 @@ fn center(s: &mut ReaderState) -> Result<()> {
         // A paragraph can span logical pages. Keep the restored continuation
         // when it already belongs to the focused block instead of jumping to
         // the block's opening page after a font change.
-        if !units.iter().any(|u| {
-            u.ranges
-                .iter()
-                .any(|r| r.start.spine == anchor.start.spine && r.start.node == anchor.start.node)
-        }) {
+        if interactions::focus_unit_index(&units, &anchor).is_none() {
             s.session.go_to_source(&anchor.start).map_err(error)?;
             units = interactions::focus_units(s)?;
         }
@@ -91,13 +87,8 @@ fn center(s: &mut ReaderState) -> Result<()> {
     let unit = s
         .focus_anchor
         .as_ref()
-        .and_then(|a| {
-            units.iter().find(|u| {
-                u.ranges
-                    .iter()
-                    .any(|r| r.start.spine == a.start.spine && r.start.node == a.start.node)
-            })
-        })
+        .and_then(|a| interactions::focus_unit_index(&units, a))
+        .and_then(|index| units.get(index))
         .or_else(|| units.first());
     if let Some(unit) = unit {
         let rect = unit.navigation_bounds().expect("focus body geometry");
@@ -360,13 +351,7 @@ fn bounds(unit: &interactions::FocusUnit) -> (f32, f32) {
 pub(crate) fn active(s: &ReaderState) -> usize {
     s.focus_anchor
         .as_ref()
-        .and_then(|a| {
-            s.focus_units.iter().position(|u| {
-                u.ranges
-                    .iter()
-                    .any(|r| r.start.spine == a.start.spine && r.start.node == a.start.node)
-            })
-        })
+        .and_then(|a| interactions::focus_unit_index(&s.focus_units, a))
         .unwrap_or_else(|| {
             s.focus_units
                 .iter()

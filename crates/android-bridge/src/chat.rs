@@ -745,11 +745,7 @@ fn focus_selection_for_key(
         .position(|u| crate::focus_unit_key(u).as_deref() == Some(focus_key))
         .or_else(|| {
             s.focus_anchor.as_ref().and_then(|a| {
-                s.focus_units.iter().position(|u| {
-                    u.ranges
-                        .iter()
-                        .any(|r| r.start.spine == a.start.spine && r.start.node == a.start.node)
-                })
+                crate::interactions::focus_unit_index(&s.focus_units, a)
             })
         });
     let Some(unit_index) = unit_index else {
