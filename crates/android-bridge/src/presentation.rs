@@ -19,9 +19,8 @@ pub(crate) fn controls(s: &mut ReaderState) -> Result<Vec<ReadingControl>> {
                     u.ranges.iter().any(|r| {
                         r.start.spine == a.start.spine
                             && r.start.node == a.start.node
-                            && (!u.sentence
-                                || (r.start.text_offset <= a.start.text_offset
-                                    && a.start.text_offset < r.end.text_offset))
+                            && r.start.text_offset <= a.start.text_offset
+                            && a.start.text_offset < r.end.text_offset
                     })
                 })
             })
