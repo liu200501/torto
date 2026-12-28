@@ -14,10 +14,10 @@ jobs:
   test-windows-amd64:
     name: Test Windows AMD64
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
-      RUSTC_WRAPPER: "sccache"
+      RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
 
     steps:
@@ -59,10 +59,27 @@ jobs:
           version: "v0.16.0"
 
       - name: Run workspace tests
+        id: first-test
+        continue-on-error: true
         shell: pwsh
         env:
           TORTO_FEATURE_ARTIFACTS: ${{ runner.temp }}/torto-render-checks
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Start upterm debug session after failure
+        if: ${{ steps.first-test.outcome == 'failure' }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          limit-access-to-actor: true
+          full-access: true
+          wait-timeout-minutes: 20
+
+      - name: Verify workspace tests after debug session
+        if: ${{ steps.first-test.outcome == 'failure' }}
+        shell: pwsh
+        env:
+          TORTO_FEATURE_ARTIFACTS: ${{ runner.temp }}/torto-render-checks
+        run: cargo test --workspace --no-fail-fast
 
       - name: Save Cargo cache even on failure
         if: always() && steps.cache.outputs.cache-hit != 'true'
