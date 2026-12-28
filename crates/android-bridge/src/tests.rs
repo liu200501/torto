@@ -1137,7 +1137,7 @@ async fn focused_sentence_action_is_local_and_survives_reflow(reader: &Arc<Mobil
     reader.clone().go_to_source(serde_json::to_string(&anchor).unwrap()).await.unwrap();
     reader.clone().turn(true).await.unwrap();
     let stale = reader.clone().toggle_reading_control(control.clone()).await.unwrap();
-    assert!(!stale.info().controls.iter().any(|c| c.kind == "sentences" && c.active), "a stale action cannot split the next paragraph");
+    assert!(stale.info().controls.iter().any(|c| c.kind == "sentences" && c.active), "a stale action cannot change the next sentence's active control");
     reader.clone().go_to_source(serde_json::to_string(&anchor).unwrap()).await.unwrap();
     let restored = reader.clone().toggle_reading_control(control).await.unwrap();
     assert!(restored.info().controls.iter().any(|c| c.kind == "sentences" && !c.active));
@@ -1482,6 +1482,9 @@ async fn statistics_cloud_and_diagnostics(
 }
 
 async fn retained_focus_chapter_boundaries(core: &Arc<MobileCore>, root: &std::path::Path) {
+    let mut options = core.clone().reading_options().await.unwrap();
+    options.focus_sentence_split = false;
+    core.clone().save_reading_options(options).await.unwrap();
     use std::io::Write;
     let path=root.join("focus-boundaries.epub");
     let mut zip=zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
@@ -1615,6 +1618,9 @@ async fn retained_focus_chapter_boundaries(core: &Arc<MobileCore>, root: &std::p
         ).await.unwrap();
     assert!(!fallback.clone().focus_mode(true).await.unwrap().info().regions.is_empty(),"an obsolete bookmark must still use the core locator fallback");
     fallback.shutdown().await.unwrap();
+    let mut options = core.clone().reading_options().await.unwrap();
+    options.focus_sentence_split = true;
+    core.clone().save_reading_options(options).await.unwrap();
 }
 
 

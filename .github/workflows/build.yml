@@ -1,6 +1,10 @@
 name: Build Windows Release
 
 on:
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -22,6 +26,7 @@ concurrency:
 jobs:
   build-windows-amd64:
     name: Build Windows AMD64 release package
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 120
     env:

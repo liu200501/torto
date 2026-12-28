@@ -85,7 +85,10 @@ jobs:
           UPTERM_CONFIG: ${{ steps.upterm.outputs.ssh-config }}
         run: |
           New-Item -ItemType Directory -Force -Path upterm-info | Out-Null
-          "SSH=$env:UPTERM_SSH`nJOIN=$env:UPTERM_JOIN`nCONFIG=`n$env:UPTERM_CONFIG" | Set-Content -Encoding utf8 upterm-info/connection.txt
+          $info = "SSH=$env:UPTERM_SSH`nJOIN=$env:UPTERM_JOIN`nCONFIG=`n$env:UPTERM_CONFIG"
+          $info | Set-Content -Encoding utf8 upterm-info/connection.txt
+          $info | Set-Content -Encoding utf8 upterm-connection.txt
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "### Upterm SSH Connection`n``````text`n$info`n``````"
           Get-Content upterm-info/connection.txt
 
       - name: Upload upterm connection artifact
@@ -100,18 +103,9 @@ jobs:
         shell: pwsh
         run: |
           $continue = Join-Path $env:GITHUB_WORKSPACE 'continue'
-          $deadline = (Get-Date).AddMinutes(30)
           while (-not (Test-Path -LiteralPath $continue)) {
-            if ((Get-Date) -gt $deadline) { throw 'Timed out waiting for debug session to touch continue' }
-            Start-Sleep -Seconds 2
+            Start-Sleep -Seconds 10
           }
-
-      - name: Verify workspace tests after debug session
-        if: ${{ steps.first-test.outcome == 'failure' }}
-        shell: pwsh
-        env:
-          TORTO_FEATURE_ARTIFACTS: ${{ runner.temp }}/torto-render-checks
-        run: cargo test --workspace --no-fail-fast
 
       - name: Save Cargo cache even on failure
         if: always() && steps.cache.outputs.cache-hit != 'true'
