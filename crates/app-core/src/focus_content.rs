@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn focus_units_step_by_sentence_and_keep_toggle() {
         let blocks = parse("<p>第一句话，第二句话。第三句话！</p>");
-        let split = units(&blocks, true);
+        let split = units_in_ranges_with_options(&blocks, true, None, true);
         assert_eq!(split.len(), 3);
         assert!(split.iter().all(|unit| unit.sentence));
         assert_eq!(split[0].ranges[0].end.text_offset, 4);
