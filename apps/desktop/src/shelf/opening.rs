@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone)]
 struct OpenRequest {
     book: LibraryBook,
+    weread: Option<rebook_app_core::weread::WereadOpenRequest>,
     store: SyncStore,
     viewport: LayoutViewport,
     settings: Option<AppliedSettings>,
@@ -80,6 +81,60 @@ impl Opening {
         store: SyncStore,
         started: std::time::Instant,
     ) {
+        self.begin_request(book, store, started, None);
+    }
+
+    /// Opens a WeRead book online. The synthetic book is never inserted into
+    /// the local library; it only carries title/author metadata to the opening
+    /// shell and reader.
+    pub(super) fn begin_weread(
+        &mut self,
+        book_id: &str,
+        title: &str,
+        author: &str,
+        store: SyncStore,
+        started: std::time::Instant,
+    ) {
+        let Some(root) = crate::weread::data_root() else {
+            return;
+        };
+        let authors: Vec<String> = author
+            .split(['/', '、', ','])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let book = LibraryBook {
+            id: format!("weread-{book_id}"),
+            title: title.to_string(),
+            authors,
+            file_name: "weread.epub".to_string(),
+            path: std::path::PathBuf::from("weread.epub"),
+            cover_path: None,
+            cached_toc: None,
+            added_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        };
+        self.begin_request(
+            book,
+            store,
+            started,
+            Some(rebook_app_core::weread::WereadOpenRequest {
+                root,
+                book_id: book_id.to_string(),
+            }),
+        );
+    }
+
+    fn begin_request(
+        &mut self,
+        book: LibraryBook,
+        store: SyncStore,
+        started: std::time::Instant,
+        weread: Option<rebook_app_core::weread::WereadOpenRequest>,
+    ) {
         // A duplicate external open during preparation must retain the worker. A second click on
         // the same book must not discard that work and queue a full cold open.
         // Geometry/account/settings changes supersede it through their own paths.
@@ -112,6 +167,7 @@ impl Opening {
         ));
         self.failed_request = None;
         self.task.begin(OpenRequest {
+            weread,
             initial_href: None,
             initial_locator: None,
             cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -343,6 +399,7 @@ impl Opening {
                     request.viewport,
                     request.initial_href.as_ref(),
                     request.initial_locator.as_ref(),
+                    request.weread.clone(),
                     move |toc, mode, title, pdf_toolbar, viewport| {
                         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                             return None;
@@ -434,7 +491,9 @@ impl ShelfFeature {
 
     pub(crate) fn complete_open_header(&mut self, message: OpenHeaderMessage) {
         if let Some((book_id, toc)) = self.pane.opening.accept_header(message) {
-            self.shelf.library.adopt_cached_toc(&book_id, toc);
+            if !book_id.starts_with("weread-") {
+                self.shelf.library.adopt_cached_toc(&book_id, toc);
+            }
         }
     }
 
@@ -539,12 +598,13 @@ impl ShelfFeature {
             runtime.spawn_blocking(move || drop(message));
             return false;
         };
-        if !self
-            .shelf
-            .library
-            .books()
-            .iter()
-            .any(|book| book.id == request.book.id)
+        if !request.book.id.starts_with("weread-")
+            && !self
+                .shelf
+                .library
+                .books()
+                .iter()
+                .any(|book| book.id == request.book.id)
         {
             self.pane.opening.cancel();
             runtime.spawn_blocking(move || drop(message));

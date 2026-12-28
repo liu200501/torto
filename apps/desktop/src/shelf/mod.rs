@@ -674,6 +674,20 @@ impl ShelfFeature {
         }
     }
 
+    pub(crate) fn open_weread_book(&mut self, book_id: &str, title: &str, author: &str) {
+        let Some(store) = self.local_store.clone() else {
+            self.notice = Some("无法打开微信读书：本地同步存储未就绪".to_string());
+            return;
+        };
+        self.pane.opening.begin_weread(
+            book_id,
+            title,
+            author,
+            store,
+            std::time::Instant::now(),
+        );
+    }
+
     pub(crate) fn leave_shelf_reader(&mut self, id: &str) -> Option<DesktopReader> {
         self.pane.opening.cancel();
         self.reader_closed(id);
@@ -763,18 +777,6 @@ impl ShelfFeature {
     pub(crate) fn take_weread_request(&mut self) -> bool {
         std::mem::take(&mut self.weread_requested)
     }
-
-    pub(crate) fn import_weread_book(
-        &mut self,
-        remote: crate::library::RemoteLibraryBook,
-    ) -> Result<bool, String> {
-        let added = self.shelf.library.import_remote(remote).map_err(|error| error.to_string())?;
-        if added {
-            self.refresh_read_activity();
-        }
-        Ok(added)
-    }
-
 
     pub(crate) fn take_feedback_request(&mut self) -> bool {
         std::mem::take(&mut self.feedback_requested)

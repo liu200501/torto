@@ -216,6 +216,7 @@ pub(crate) fn open_reader_in_viewport(
         viewport,
         None,
         None,
+        None,
         |_, _, _, _, viewport| Some(viewport),
     )
 }
@@ -230,6 +231,7 @@ pub(crate) fn open_reader_staged(
     viewport: LayoutViewport,
     initial_href: Option<&rebook_publication::PublicationUrl>,
     initial_locator: Option<&rebook_publication::LocatorV1>,
+    weread_online: Option<rebook_app_core::weread::WereadOpenRequest>,
     mut publish_toc: impl FnMut(
         Arc<[rebook_publication::TocEntry]>,
         ReadingMode,
@@ -257,7 +259,22 @@ pub(crate) fn open_reader_staged(
     };
     let mut original_cache = cached_original.clone();
     let shelf_cover = shelf_cover.map(CoverSource::File);
-    let (format, canonical_source, cover) = if let Some(source) = cached_original {
+    let mut online_remote_locator = None;
+    let (format, canonical_source, cover) = if let Some(request) = weread_online {
+        let online = rebook_app_core::weread::WereadOnlineBook::load(&request.root, &request.book_id)
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+            })?;
+        online_remote_locator = online.remote_locator();
+        let cover = online
+            .cover
+            .clone()
+            .map(|bytes| CoverSource::Embedded(Arc::from(bytes)));
+        let source = online.source();
+        let publication_id = source.book().id.to_string();
+        rebook_app_core::weread::save_online_mapping(&request.root, &publication_id, &online.mapping());
+        (BookFormat::Epub, source, cover)
+    } else if let Some(source) = cached_original {
         let source: Arc<dyn BookSource> = source;
         (BookFormat::Pdf, source, shelf_cover)
     } else {
@@ -480,7 +497,7 @@ pub(crate) fn open_reader_staged(
             rebook_publication::LocatorV1::at_start(source.book().id.clone(), href.clone());
         locator.progression = None;
         locator
-    }).or_else(|| initial_locator.cloned());
+    }).or_else(|| initial_locator.cloned()).or(online_remote_locator);
     let mut restored_source_range = stored_progress
         .as_ref()
         .and_then(|progress| progress.locator.source.clone());
@@ -5248,6 +5265,7 @@ mod tests {
             None,
             store,
             LayoutViewport::new(1000, 700).unwrap(),
+            None,
             None,
             None,
             |_, _, title, _, viewport| {

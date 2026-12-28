@@ -1,10 +1,7 @@
-//! 移动端微信读书能力：登录（扫码/Cookie）、书架/搜索、下载导入、阅读进度回传。
+//! 移动端微信读书能力：登录（扫码/Cookie）、书架/搜索、阅读进度回传。
 
-use crate::{MobileCore, Result, error, work};
-use rebook_app_core::library::{LocalLibrary, RemoteLibraryBook};
-use rebook_app_core::weread::{
-    self as core_weread, ReadPosition, WereadBookMapping, WereadClient,
-};
+use crate::{MobileCore, Result, error};
+use rebook_app_core::weread::{ReadPosition, WereadBookMapping, WereadClient};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,15 +44,6 @@ pub struct WereadShelfItem {
     pub cover: String,
     pub read_progress: i32,
     pub finished: bool,
-}
-
-#[derive(Clone, uniffi::Record)]
-pub struct WereadImportReport {
-    pub title: String,
-    pub local_book_id: String,
-    pub chapters_imported: u32,
-    pub locked_chapters: u32,
-    pub already_exists: bool,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -221,89 +209,6 @@ impl MobileCore {
                 .collect())
         })
         .await
-    }
-
-    /// 下载并导入本地书库，返回导入后的本地书籍 id，随后刷新书架即可看到新书。
-    pub async fn weread_download_book(
-        self: Arc<Self>,
-        book_id: String,
-    ) -> Result<WereadImportReport> {
-        let root = weread_root(&self.root);
-        let book = in_runtime(async move {
-            let mut client = WereadClient::new(root).map_err(error)?;
-            client.download_book(&book_id).await.map_err(error)
-        })
-        .await?;
-        let owner = self.clone();
-        let digest = core_weread::sha256_bytes_hex(&book.epub);
-        let title = if book.info.title.trim().is_empty() {
-            format!("微信读书 {}", book.info.book_id)
-        } else {
-            book.info.title.clone()
-        };
-        let authors: Vec<String> = book
-            .info
-            .author
-            .split(['/', '、', ','])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        let imported = {
-            let digest = digest.clone();
-            let title = title.clone();
-            let authors = authors.clone();
-            let epub = book.epub.clone();
-            let cover = book.cover.clone();
-            let weread_id = book.info.book_id.clone();
-            work(move || {
-                let _guard = owner.library_lock.lock().map_err(error)?;
-                let mut library =
-                    LocalLibrary::load_from(owner.root.join("library")).map_err(error)?;
-                let added = library
-                    .import_remote(RemoteLibraryBook {
-                        id: digest.clone(),
-                        title: title.clone(),
-                        authors,
-                        file_name: format!("weread_{weread_id}.epub"),
-                        content_sha256: digest.clone(),
-                        added_at: std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0),
-                        content: epub,
-                        cover,
-                    })
-                    .map_err(error)?;
-                let store = crate::services::store()?;
-                for item in library.books() {
-                    let _ = store.register_book_if_missing(&item.id);
-                }
-                if added {
-                    crate::cloud::library_changed(&owner)?;
-                }
-                let mapping_root = weread_root(&owner.root);
-                let mut mapping = load_mapping(&mapping_root);
-                mapping.insert(
-                    digest.clone(),
-                    WereadBookMapping {
-                        book_id: weread_id.clone(),
-                        title: title.clone(),
-                        chapter_uids: book.chapter_uids.clone(),
-                    },
-                );
-                save_mapping(&mapping_root, &mapping);
-                Ok(added)
-            })
-            .await?
-        };
-        Ok(WereadImportReport {
-            title,
-            local_book_id: digest,
-            chapters_imported: book.chapters_imported as u32,
-            locked_chapters: book.locked_chapters as u32,
-            already_exists: !imported,
-        })
     }
 
     pub async fn weread_book_progress(

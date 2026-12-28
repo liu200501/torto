@@ -1,21 +1,20 @@
-//! 桌面端微信读书面板：扫码/Cookie 登录、书架与搜索、下载导入本地书库、阅读进度回传。
+//! 桌面端微信读书面板：扫码/Cookie 登录、书架与搜索、直接在线打开阅读、阅读进度回传。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use rebook_app_core::library::RemoteLibraryBook;
 use rebook_app_core::weread::{
-    AuthStatus, DownloadedBook, LoginPoll, QrLogin, ReadPosition, SearchBook, ShelfBook,
-    WereadBookMapping, WereadClient, WereadError, sha256_bytes_hex,
+    AuthStatus, LoginPoll, QrLogin, ReadPosition, SearchBook, ShelfBook,
+    WereadBookMapping, WereadClient, WereadError,
 };
 
 use crate::shelf::ShelfFeature;
 
-fn data_root() -> Option<PathBuf> {
+pub(crate) fn data_root() -> Option<PathBuf> {
     rebook_app_core::environment::paths().map(|paths| paths.data_dir().join("weread"))
 }
 
@@ -26,20 +25,6 @@ fn load_mapping(root: &Path) -> BTreeMap<String, WereadBookMapping> {
         .unwrap_or_default()
 }
 
-fn save_mapping(root: &Path, mapping: &BTreeMap<String, WereadBookMapping>) {
-    if let Err(error) = std::fs::create_dir_all(root) {
-        tracing::warn!(%error, "failed to create weread directory");
-        return;
-    }
-    match serde_json::to_vec_pretty(mapping) {
-        Ok(bytes) => {
-            if let Err(error) = std::fs::write(root.join("mapping.json"), bytes) {
-                tracing::warn!(%error, "failed to write weread mapping");
-            }
-        }
-        Err(error) => tracing::warn!(%error, "failed to encode weread mapping"),
-    }
-}
 
 fn error_text(error: WereadError) -> String {
     error.to_string()
@@ -51,7 +36,6 @@ enum Outcome {
     LoginPoll(String, Result<LoginPoll, String>),
     Shelf(Result<Vec<ShelfBook>, String>),
     Search(Result<Vec<SearchBook>, String>),
-    Downloaded(Result<DownloadedBook, String>),
     Progress(Result<Option<ReadPosition>, String>),
     LoggedOut(Result<(), String>),
 }
@@ -62,7 +46,6 @@ enum Task {
     LoginPoll(String),
     Shelf,
     Search(String),
-    Download(String),
     FetchProgress(String),
     Logout,
 }
@@ -81,7 +64,6 @@ fn run_task(root: &Path, task: Task) -> Outcome {
                 Task::LoginPoll(uid) => Outcome::LoginPoll(uid, Err(message)),
                 Task::Shelf => Outcome::Shelf(Err(message)),
                 Task::Search(_) => Outcome::Search(Err(message)),
-                Task::Download(_) => Outcome::Downloaded(Err(message)),
                 Task::FetchProgress(_) => Outcome::Progress(Err(message)),
                 Task::Logout => Outcome::LoggedOut(Err(message)),
             };
@@ -103,9 +85,6 @@ fn run_task(root: &Path, task: Task) -> Outcome {
             Task::Search(query) => {
                 Outcome::Search(client.search_books(&query, 20, 0).await.map_err(error_text))
             }
-            Task::Download(book_id) => {
-                Outcome::Downloaded(client.download_book(&book_id).await.map_err(error_text))
-            }
             Task::FetchProgress(book_id) => {
                 Outcome::Progress(client.fetch_progress(&book_id).await.map_err(error_text))
             }
@@ -121,7 +100,6 @@ fn fail_outcome(task: Task, message: String) -> Outcome {
         Task::LoginPoll(uid) => Outcome::LoginPoll(uid, Err(message)),
         Task::Shelf => Outcome::Shelf(Err(message)),
         Task::Search(_) => Outcome::Search(Err(message)),
-        Task::Download(_) => Outcome::Downloaded(Err(message)),
         Task::FetchProgress(_) => Outcome::Progress(Err(message)),
         Task::Logout => Outcome::LoggedOut(Err(message)),
     }
@@ -148,8 +126,6 @@ pub(crate) struct WereadFeature {
     tab: Tab,
     search_query: String,
     search: Vec<SearchBook>,
-    downloading: Option<String>,
-    mapping: BTreeMap<String, WereadBookMapping>,
     tx: Sender<Outcome>,
     rx: Receiver<Outcome>,
     pending: std::sync::Arc<AtomicUsize>,
@@ -158,10 +134,6 @@ pub(crate) struct WereadFeature {
 impl WereadFeature {
     pub(crate) fn new() -> Self {
         let root = data_root();
-        let mapping = root
-            .as_deref()
-            .map(load_mapping)
-            .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         Self {
             root,
@@ -178,8 +150,6 @@ impl WereadFeature {
             tab: Tab::Shelf,
             search_query: String::new(),
             search: Vec::new(),
-            downloading: None,
-            mapping,
             tx,
             rx,
             pending: std::sync::Arc::new(AtomicUsize::new(0)),
@@ -215,7 +185,7 @@ impl WereadFeature {
         });
     }
 
-    fn poll_tasks(&mut self, shelf: &mut ShelfFeature) {
+    fn poll_tasks(&mut self, _shelf: &mut ShelfFeature) {
         while let Ok(outcome) = self.rx.try_recv() {
             match outcome {
                 Outcome::Status(Ok(status)) => {
@@ -281,14 +251,6 @@ impl WereadFeature {
                     self.tab = Tab::Search;
                 }
                 Outcome::Search(Err(error)) => self.status = format!("搜索失败：{error}"),
-                Outcome::Downloaded(Ok(book)) => {
-                    self.downloading = None;
-                    self.import_downloaded(shelf, book);
-                }
-                Outcome::Downloaded(Err(error)) => {
-                    self.downloading = None;
-                    self.status = format!("下载失败：{error}");
-                }
                 Outcome::Progress(Ok(Some(position))) => {
                     self.status = format!(
                         "微信读书进度：{:.1}%（第 {} 章）",
@@ -309,66 +271,6 @@ impl WereadFeature {
             }
         }
         self.busy = self.pending.load(Ordering::SeqCst) > 0;
-    }
-
-    fn import_downloaded(&mut self, shelf: &mut ShelfFeature, book: DownloadedBook) {
-        let digest = sha256_bytes_hex(&book.epub);
-        let authors = if book.info.author.trim().is_empty() {
-            Vec::new()
-        } else {
-            book.info
-                .author
-                .split(['/', '、', ','])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        };
-        let title = if book.info.title.trim().is_empty() {
-            format!("微信读书 {}", book.info.book_id)
-        } else {
-            book.info.title.clone()
-        };
-        let added_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let remote = RemoteLibraryBook {
-            id: digest.clone(),
-            title: title.clone(),
-            authors,
-            file_name: format!("weread_{}.epub", book.info.book_id),
-            content_sha256: digest.clone(),
-            added_at,
-            content: book.epub.clone(),
-            cover: book.cover.clone(),
-        };
-        match shelf.import_weread_book(remote) {
-            Ok(added) => {
-                if let Some(root) = &self.root {
-                    self.mapping.insert(
-                        digest.clone(),
-                        WereadBookMapping {
-                            book_id: book.info.book_id.clone(),
-                            title: title.clone(),
-                            chapter_uids: book.chapter_uids.clone(),
-                        },
-                    );
-                    save_mapping(root, &self.mapping);
-                }
-                self.status = if added {
-                    format!(
-                        "已导入《{title}》（{} 章，跳过 {} 个未解锁章节）",
-                        book.chapters_imported, book.locked_chapters
-                    )
-                } else {
-                    format!("《{title}》已在本地书库中，无需重复导入")
-                };
-            }
-            Err(error) => {
-                self.status = format!("导入本地书库失败：{error}");
-            }
-        }
     }
 
     pub(crate) fn show(&mut self, ctx: &egui::Context, shelf: &mut ShelfFeature) {
@@ -394,6 +296,7 @@ impl WereadFeature {
             ctx.request_repaint_after(Duration::from_millis(900));
         }
         let mut open = self.open;
+        let mut opened_book = false;
         let mut retry_login_status = false;
         egui::Window::new("微信读书")
             .open(&mut open)
@@ -478,22 +381,23 @@ impl WereadFeature {
                     let _ = ui.selectable_value(&mut self.tab, Tab::Search, "搜索书籍");
                 });
                 match self.tab {
-                    Tab::Shelf => self.show_shelf_tab(ui),
-                    Tab::Search => self.show_search_tab(ui),
+                    Tab::Shelf => opened_book = self.show_shelf_tab(ui, shelf),
+                    Tab::Search => opened_book = self.show_search_tab(ui, shelf),
                 }
             });
         if retry_login_status {
             self.send(Task::Status);
         }
-        self.open = open;
+        self.open = open && !opened_book;
     }
 
-    fn show_shelf_tab(&mut self, ui: &mut egui::Ui) {
+    fn show_shelf_tab(&mut self, ui: &mut egui::Ui, shelf: &mut ShelfFeature) -> bool {
         if self.shelf.is_empty() {
             ui.label("书架为空，或尚未同步完成。");
-            return;
+            return false;
         }
         let books = self.shelf.clone();
+        let mut opened = false;
         egui::ScrollArea::vertical()
             .max_height(420.0)
             .show(ui, |ui| {
@@ -509,21 +413,19 @@ impl WereadFeature {
                             ui.small(format!("{author} · 阅读进度 {}%", book.read_progress));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let is_downloading = self.downloading.as_deref() == Some(book.book_id.as_str());
-                            let label = if is_downloading { "正在下载…" } else { "下载并导入" };
-                            if ui.add_enabled(!self.busy || is_downloading, egui::Button::new(label)).clicked() {
-                                self.downloading = Some(book.book_id.clone());
-                                self.status = format!("正在下载《{}》，章节较多时需要几分钟…", book.title);
-                                self.send(Task::Download(book.book_id.clone()));
+                            if ui.button("在线阅读").clicked() {
+                                shelf.open_weread_book(&book.book_id, &book.title, &book.author);
+                                opened = true;
                             }
                         });
                     });
                     ui.separator();
                 }
             });
+        opened
     }
 
-    fn show_search_tab(&mut self, ui: &mut egui::Ui) {
+    fn show_search_tab(&mut self, ui: &mut egui::Ui, shelf: &mut ShelfFeature) -> bool {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search_query)
@@ -540,6 +442,7 @@ impl WereadFeature {
             }
         });
         let books = self.search.clone();
+        let mut opened = false;
         egui::ScrollArea::vertical()
             .max_height(400.0)
             .show(ui, |ui| {
@@ -555,18 +458,16 @@ impl WereadFeature {
                             ui.small(format!("{author} · {}", book.book_id));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let is_downloading = self.downloading.as_deref() == Some(book.book_id.as_str());
-                            let label = if is_downloading { "正在下载…" } else { "下载并导入" };
-                            if ui.add_enabled(!self.busy || is_downloading, egui::Button::new(label)).clicked() {
-                                self.downloading = Some(book.book_id.clone());
-                                self.status = format!("正在下载《{}》，章节较多时需要几分钟…", book.title);
-                                self.send(Task::Download(book.book_id.clone()));
+                            if ui.button("在线阅读").clicked() {
+                                shelf.open_weread_book(&book.book_id, &book.title, &book.author);
+                                opened = true;
                             }
                         });
                     });
                     ui.separator();
                 }
             });
+        opened
     }
 }
 

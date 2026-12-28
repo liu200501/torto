@@ -1,9 +1,10 @@
-//! WeRead (微信读书) web API client and EPUB importer.
+//! WeRead (微信读书) web API client and lazy online book source.
 //!
 //! The request signing, chapter decryption and response validation mirror the
-//! reference implementation in MyDouyin's `weread` built-in plugin. The
-//! imported book is repackaged as a standard EPUB so every existing reader
-//! feature (focus mode, highlights, sync, export) keeps working unchanged.
+//! reference implementation in MyDouyin's `weread` built-in plugin. Books are
+//! read directly through the API: the table of contents, chapter text and
+//! decrypted images are fetched on demand by `WereadOnlineSource` without
+//! importing anything into the local library or creating an EPUB file.
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -487,20 +488,7 @@ pub struct ReadPosition {
     pub progress: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DownloadedBook {
-    pub info: BookInfo,
-    pub epub: Vec<u8>,
-    pub cover: Option<Vec<u8>>,
-    pub chapters_total: usize,
-    pub chapters_imported: usize,
-    pub locked_chapters: usize,
-    /// 按导入顺序排列的章节 uid，与生成的 EPUB 章节文件一一对应。
-    #[serde(default)]
-    pub chapter_uids: Vec<i64>,
-}
-
-/// 本地书库中的 EPUB 与微信读书书籍之间的映射，用于阅读进度回传。
+/// 在线微信读书书籍（合成出版物 id）与微信读书接口书籍、章节之间的映射，用于阅读进度回传。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WereadBookMapping {
     pub book_id: String,
@@ -1167,86 +1155,6 @@ impl WereadClient {
         response.bytes().await.ok().map(|b| b.to_vec())
     }
 
-    pub async fn download_book(&mut self, book_id: &str) -> WereadResult<DownloadedBook> {
-        let info = self.fetch_book_info(book_id).await?;
-        let toc = self.fetch_chapter_infos(book_id).await?;
-        if toc.is_empty() {
-            return Err(WereadError::new(-1, "没有获取到这本书的目录"));
-        }
-        let cover = self.fetch_bytes(&info.cover).await;
-        let mut images: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut chapters: Vec<(String, String)> = Vec::new();
-        let mut chapter_uids: Vec<i64> = Vec::new();
-        let mut locked = 0usize;
-        let mut imported = 0usize;
-        for (index, meta) in toc.iter().enumerate() {
-            let (plain, preview) = self
-                .read_chapter(book_id, meta.chapter_uid, &info.format, meta.word_count)
-                .await?;
-            let title = if meta.title.trim().is_empty() {
-                format!("第 {} 章", index + 1)
-            } else {
-                meta.title.trim().to_string()
-            };
-            let is_txt = info.format == "txt";
-            let source = if is_txt { &plain.text } else { &plain.html };
-            if plain.empty || source.is_empty() {
-                locked += 1;
-                continue;
-            }
-            if plain.err_code != 0 {
-                locked += 1;
-                continue;
-            }
-            let body = if is_txt || preview || !plain.html.contains('<') {
-                text_to_xhtml(source)
-            } else {
-                let inner = extract_body(&plain.html);
-                let rewritten = self.rewrite_images(&inner, &mut images).await;
-                if preview {
-                    format!("<p class=\"weread-preview\">{}</p>", escape_xml(inner.trim()))
-                } else {
-                    rewritten
-                }
-            };
-            chapters.push((title, body));
-            chapter_uids.push(meta.chapter_uid);
-            imported += 1;
-        }
-        let title = if info.title.trim().is_empty() {
-            format!("微信读书 {book_id}")
-        } else {
-            info.title.clone()
-        };
-        let authors = if info.author.trim().is_empty() {
-            Vec::new()
-        } else {
-            info.author
-                .split(['/', '、', ','])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        };
-        let epub = build_epub(
-            &title,
-            &authors,
-            "zh-CN",
-            cover.as_deref(),
-            &chapters,
-            &images,
-        )?;
-        Ok(DownloadedBook {
-            info,
-            epub,
-            cover,
-            chapters_total: toc.len(),
-            chapters_imported: imported,
-            locked_chapters: locked,
-            chapter_uids,
-        })
-    }
-
     async fn rewrite_images(&self, html: &str, images: &mut BTreeMap<String, Vec<u8>>) -> String {
         let mut out = String::with_capacity(html.len());
         let bytes = html.as_bytes();
@@ -1489,152 +1397,378 @@ fn text_to_xhtml(text: &str) -> String {
     out
 }
 
-/// Builds a minimal, deterministic EPUB 3 package from decrypted chapters.
-pub fn build_epub(
-    title: &str,
-    authors: &[String],
-    language: &str,
-    cover: Option<&[u8]>,
-    chapters: &[(String, String)],
-    images: &BTreeMap<String, Vec<u8>>,
-) -> WereadResult<Vec<u8>> {
-    use zip::write::SimpleFileOptions;
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let stored = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
-    let deflated = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    zip.start_file("mimetype", stored)
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.write_all(b"application/epub+zip")
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.start_file("META-INF/container.xml", deflated)
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>"#)
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
 
-    let book_id = format!("urn:weread:{}", sha256_hex(&format!("{title}|{}", authors.join(","))));
-    let mut manifest = String::new();
-    let mut spine = String::new();
-    let mut nav = String::new();
-    manifest.push_str(r#"    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-"#);
-    if let Some(cover_bytes) = cover {
-        let ext = guess_image_ext("", cover_bytes);
-        let href = format!("images/cover.{ext}");
-        manifest.push_str(&format!(
-            r#"    <item id="cover-image" href="{href}" media-type="image/{ext}" properties="cover-image"/>
-"#
-        ));
-        zip.start_file(format!("OEBPS/{href}"), deflated)
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
-        zip.write_all(cover_bytes)
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
+// ---------- lazy online book source ----------
+
+/// Request passed from the desktop opening worker to the online reader opener.
+#[derive(Debug, Clone)]
+pub struct WereadOpenRequest {
+    /// WeRead data directory containing `state.json` and `mapping.json`.
+    pub root: PathBuf,
+    /// Raw WeRead book id.
+    pub book_id: String,
+}
+
+#[derive(Debug, Clone)]
+struct OnlineChapterContent {
+    body: String,
+    images: Vec<(String, Vec<u8>)>,
+}
+
+fn in_worker_thread<T: Send + 'static>(
+    task: impl FnOnce() -> WereadResult<T> + Send + 'static,
+) -> WereadResult<T> {
+    std::thread::spawn(task)
+        .join()
+        .map_err(|_| WereadError::new(-1, "微信读书在线章节加载线程异常退出"))?
+}
+
+fn runtime_block_on<T>(future: impl std::future::Future<Output = WereadResult<T>>) -> WereadResult<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| WereadError::new(-1, format!("无法启动微信读书网络线程：{e}")))?;
+    runtime.block_on(future)
+}
+
+async fn fetch_online_chapter_content(
+    root: &Path,
+    book_id: &str,
+    format: &str,
+    meta: &ChapterMeta,
+) -> WereadResult<OnlineChapterContent> {
+    let mut client = WereadClient::new(root)?;
+    let (plain, preview) = client
+        .read_chapter(book_id, meta.chapter_uid, format, meta.word_count)
+        .await?;
+    if plain.err_code != 0 {
+        return Ok(OnlineChapterContent {
+            body: format!(
+                "<p class=\"weread-locked\">本章暂不可读（微信读书返回错误码 {}），请稍后在微信读书中重试。</p>",
+                plain.err_code
+            ),
+            images: Vec::new(),
+        });
     }
-    for (index, (chapter_title, _)) in chapters.iter().enumerate() {
-        let href = format!("chapter_{index}.xhtml");
-        manifest.push_str(&format!(
-            r#"    <item id="chapter_{index}" href="{href}" media-type="application/xhtml+xml"/>
-"#
-        ));
-        spine.push_str(&format!(r#"    <itemref idref="chapter_{index}"/>
-"#));
-        nav.push_str(&format!(
-            r#"        <li><a href="{href}">{}</a></li>
-"#,
-            escape_xml(chapter_title)
-        ));
-        let xhtml = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{language}" lang="{language}">
-<head><meta charset="utf-8"/><title>{}</title></head>
-<body>
-{}
-</body>
-</html>
-"#,
-            escape_xml(chapter_title),
-            chapters[index].1
-        );
-        zip.start_file(format!("OEBPS/{href}"), deflated)
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
-        zip.write_all(xhtml.as_bytes())
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
+    let is_txt = format == "txt";
+    let source = if is_txt { &plain.text } else { &plain.html };
+    if plain.empty || source.is_empty() {
+        return Ok(OnlineChapterContent {
+            body: "<p class=\"weread-locked\">本章暂不可读或尚未解锁。</p>".into(),
+            images: Vec::new(),
+        });
     }
-    for (name, data) in images {
-        let ext = guess_image_ext(name, data);
-        let media = match ext {
-            "png" => "png",
-            "gif" => "gif",
-            "webp" => "webp",
-            "svg" => "svg+xml",
-            _ => "jpeg",
+    let mut images = BTreeMap::new();
+    let body = if is_txt || preview || !plain.html.contains('<') {
+        text_to_xhtml(source)
+    } else {
+        let inner = extract_body(&plain.html);
+        client.rewrite_images(&inner, &mut images).await
+    };
+    Ok(OnlineChapterContent {
+        body,
+        images: images.into_iter().collect(),
+    })
+}
+
+/// Fully prepared online WeRead book. Chapter bodies and images are not
+/// downloaded here; `source()` loads each one on demand.
+pub struct WereadOnlineBook {
+    pub raw_book_id: String,
+    pub publication_id: String,
+    pub info: BookInfo,
+    pub chapters: Vec<ChapterMeta>,
+    pub cover: Option<Vec<u8>>,
+    pub progress: Option<ReadPosition>,
+    source: std::sync::Arc<WereadOnlineSource>,
+}
+
+impl WereadOnlineBook {
+    /// Resolve book info, TOC, cover and remote progress on a worker thread.
+    pub fn load(root: &Path, book_id: &str) -> WereadResult<Self> {
+        let root = root.to_path_buf();
+        let book_id = book_id.to_string();
+        let loaded: WereadResult<(BookInfo, Vec<ChapterMeta>, Option<Vec<u8>>, Option<ReadPosition>)> = in_worker_thread(move || {
+            runtime_block_on(async move {
+                let mut client = WereadClient::new(&root)?;
+                let info = client.fetch_book_info(&book_id).await?;
+                let chapters = client.fetch_chapter_infos(&book_id).await?;
+                if chapters.is_empty() {
+                    return Err(WereadError::new(-1, "没有获取到这本书的目录"));
+                }
+                let cover = client.fetch_bytes(&info.cover).await;
+                let progress = client.fetch_progress(&book_id).await.ok().flatten();
+                Ok((info, chapters, cover, progress))
+            })
+        })?;
+        let (info, chapters, cover, progress) = loaded;
+        let publication_id = format!("weread-{book_id}");
+        let source = std::sync::Arc::new(WereadOnlineSource::new(
+            root,
+            book_id.clone(),
+            publication_id.clone(),
+            &info,
+            &chapters,
+            cover.clone(),
+        )?);
+        Ok(Self {
+            raw_book_id: book_id,
+            publication_id,
+            info,
+            chapters,
+            cover,
+            progress,
+            source,
+        })
+    }
+
+    pub fn source(&self) -> std::sync::Arc<dyn rebook_publication::BookSource> {
+        self.source.clone()
+    }
+
+    /// Mapping entry used by progress upload to translate chapter indexes to
+    /// WeRead chapter UIDs. It stores only metadata, never book content.
+    pub fn mapping(&self) -> WereadBookMapping {
+        let title = if self.info.title.trim().is_empty() {
+            format!("微信读书 {}", self.raw_book_id)
+        } else {
+            self.info.title.clone()
         };
-        manifest.push_str(&format!(
-            r#"    <item id="img_{}" href="images/{name}" media-type="image/{media}"/>
-"#,
-            name.replace(['.', '-'], "_")
-        ));
-        zip.start_file(format!("OEBPS/images/{name}"), deflated)
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
-        zip.write_all(data)
-            .map_err(|e| WereadError::new(-1, e.to_string()))?;
+        WereadBookMapping {
+            book_id: self.raw_book_id.clone(),
+            title,
+            chapter_uids: self.chapters.iter().map(|c| c.chapter_uid).collect(),
+        }
     }
-    let nav_xhtml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{language}" lang="{language}">
-<head><meta charset="utf-8"/><title>{}</title></head>
-<body>
-  <nav epub:type="toc" id="toc"><h1>{}</h1><ol>
-{nav}  </ol></nav>
-</body>
-</html>
-"#,
-        escape_xml(title),
-        escape_xml(title)
-    );
-    zip.start_file("OEBPS/nav.xhtml", deflated)
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.write_all(nav_xhtml.as_bytes())
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    let mut meta = format!(
-        r#"    <dc:title>{}</dc:title>
-    <dc:language>{}</dc:language>
-    <dc:identifier id="bookid">{}</dc:identifier>
-"#,
-        escape_xml(title),
-        escape_xml(language),
-        book_id
-    );
-    for author in authors {
-        meta.push_str(&format!("    <dc:creator>{}</dc:creator>\n", escape_xml(author)));
+
+    /// Locator restored from WeRead's own reading progress.
+    pub fn remote_locator(&self) -> Option<rebook_publication::LocatorV1> {
+        let position = self.progress.as_ref()?;
+        let index = self
+            .chapters
+            .iter()
+            .position(|c| c.chapter_uid == position.chapter_uid)?;
+        let href = rebook_publication::PublicationUrl::parse(&format!("chapter_{index}.xhtml")).ok()?;
+        let mut locator = rebook_publication::LocatorV1::at_start(
+            rebook_publication::PublicationId::new(self.publication_id.clone()).ok()?,
+            href,
+        );
+        let words = self.chapters[index].word_count.max(1) as f64;
+        let within = (position.offset.max(0) as f64 / words).clamp(0.0, 1.0);
+        locator.progression = Some(within);
+        locator.total_progression = Some((position.progress / 100.0).clamp(0.0, 1.0));
+        Some(locator)
     }
-    let opf = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-{meta}  </metadata>
-  <manifest>
-{manifest}  </manifest>
-  <spine>
-{spine}  </spine>
-</package>
-"#
-    );
-    zip.start_file("OEBPS/content.opf", deflated)
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.write_all(opf.as_bytes())
-        .map_err(|e| WereadError::new(-1, e.to_string()))?;
-    zip.finish()
-        .map(|cursor| cursor.into_inner())
-        .map_err(|e| WereadError::new(-1, e.to_string()))
+}
+
+/// Saves the online book mapping metadata under `<weread_data_dir>/mapping.json`.
+pub fn save_online_mapping(root: &Path, publication_id: &str, mapping: &WereadBookMapping) {
+    let _ = std::fs::create_dir_all(root);
+    let path = root.join("mapping.json");
+    let mut all: BTreeMap<String, WereadBookMapping> = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    all.insert(publication_id.to_string(), mapping.clone());
+    if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
+        let tmp = root.join("mapping.json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+struct WereadOnlineSource {
+    root: PathBuf,
+    raw_book_id: String,
+    format: String,
+    book: rebook_publication::Book,
+    chapters: Vec<ChapterMeta>,
+    cache: std::sync::Mutex<BTreeMap<usize, rebook_publication::Section>>,
+    resources: std::sync::Mutex<BTreeMap<String, std::sync::Arc<[u8]>>>,
+}
+
+impl WereadOnlineSource {
+    fn new(
+        root: PathBuf,
+        raw_book_id: String,
+        publication_id: String,
+        info: &BookInfo,
+        chapters: &[ChapterMeta],
+        cover: Option<Vec<u8>>,
+    ) -> WereadResult<Self> {
+        use rebook_publication::{Book, Metadata, PublicationId, PublicationUrl, SpineItem, SpineItemId, TocEntry};
+        let mut sections = Vec::with_capacity(chapters.len());
+        let mut toc = Vec::with_capacity(chapters.len());
+        for (index, meta) in chapters.iter().enumerate() {
+            let href = format!("chapter_{index}.xhtml");
+            let url = PublicationUrl::parse(&href)
+                .map_err(|e| WereadError::new(-1, format!("无效的章节地址：{e}")))?;
+            sections.push(SpineItem {
+                id: SpineItemId::new(format!("chapter_{index}"))
+                    .map_err(|e| WereadError::new(-1, e.to_string()))?,
+                href: url.clone(),
+                media_type: "application/xhtml+xml".into(),
+                linear: true,
+                properties: Vec::new(),
+            });
+            let label = if meta.title.trim().is_empty() {
+                format!("第 {} 章", index + 1)
+            } else {
+                meta.title.trim().to_string()
+            };
+            toc.push(TocEntry { label, href: Some(url), children: Vec::new() });
+        }
+        let authors = if info.author.trim().is_empty() {
+            Vec::new()
+        } else {
+            info.author
+                .split(['/', '、', ','])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let title = if info.title.trim().is_empty() {
+            format!("微信读书 {raw_book_id}")
+        } else {
+            info.title.clone()
+        };
+        let cover_url = cover
+            .as_ref()
+            .and_then(|_| PublicationUrl::parse("cover.jpg").ok());
+        let book = Book {
+            id: PublicationId::new(publication_id)
+                .map_err(|e| WereadError::new(-1, e.to_string()))?,
+            metadata: Metadata {
+                title,
+                authors,
+                languages: vec!["zh-CN".into()],
+                layout: rebook_publication::RenditionLayout::Reflowable,
+                details: Default::default(),
+            },
+            cover: cover_url,
+            sections,
+            table_of_contents: toc,
+        };
+        let mut resources = BTreeMap::new();
+        if let Some(cover) = cover {
+            resources.insert("cover.jpg".to_string(), std::sync::Arc::<[u8]>::from(cover));
+        }
+        Ok(Self {
+            root,
+            raw_book_id,
+            format: info.format.clone(),
+            book,
+            chapters: chapters.to_vec(),
+            cache: std::sync::Mutex::new(BTreeMap::new()),
+            resources: std::sync::Mutex::new(resources),
+        })
+    }
+
+    fn load_section(&self, index: usize) -> Result<rebook_publication::Section, rebook_publication::PublicationError> {
+        use rebook_publication::PublicationError;
+        if let Some(section) = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&index).cloned())
+        {
+            return Ok(section);
+        }
+        let meta = self.chapters.get(index).ok_or_else(|| {
+            PublicationError::ResourceNotFound(format!("chapter index {index}"))
+        })?;
+        let root = self.root.clone();
+        let raw_book_id = self.raw_book_id.clone();
+        let format = self.format.clone();
+        let meta = meta.clone();
+        let content: OnlineChapterContent = in_worker_thread(move || {
+            runtime_block_on(async move {
+                fetch_online_chapter_content(&root, &raw_book_id, &format, &meta).await
+            })
+        })
+        .map_err(|error| PublicationError::Io(error.to_string()))?;
+        if let Ok(mut resources) = self.resources.lock() {
+            for (name, data) in &content.images {
+                resources.insert(format!("images/{name}"), std::sync::Arc::<[u8]>::from(data.clone()));
+            }
+        }
+        let descriptor = self.book.sections.get(index).ok_or_else(|| {
+            PublicationError::ResourceNotFound(format!("chapter index {index}"))
+        })?;
+        let title = if meta.title.trim().is_empty() {
+            format!("第 {} 章", index + 1)
+        } else {
+            meta.title.trim().to_string()
+        };
+        let xhtml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh-CN\" lang=\"zh-CN\">\n<head><meta charset=\"utf-8\"/><title>{}</title></head>\n<body>\n{}\n</body>\n</html>\n",
+            escape_xml(&title),
+            content.body
+        );
+        let section = rebook_html::parse_section_with_canvas(
+            &xhtml,
+            descriptor,
+            |_| None,
+            |_| false,
+            |_| None,
+            |_| None,
+            rebook_html::SectionParseHints {
+                embedded: None,
+                ignore_body_margins: false,
+                note_section: false,
+                note_documents: None,
+                navigation_documents: &[],
+                ancestor_targets: &[],
+                heading_targets: &[],
+                linked_footnote_document: None,
+            },
+            None,
+        )
+        .map_err(|error| PublicationError::InvalidPublication(error.to_string()))?;
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(index, section.clone());
+        }
+        Ok(section)
+    }
+}
+
+impl rebook_publication::BookSource for WereadOnlineSource {
+    fn book(&self) -> &rebook_publication::Book {
+        &self.book
+    }
+
+    fn parse_section(&self, index: usize) -> Result<rebook_publication::Section, rebook_publication::PublicationError> {
+        self.load_section(index)
+    }
+
+    fn resource(&self, href: &rebook_publication::PublicationUrl) -> Result<rebook_publication::Resource, rebook_publication::PublicationError> {
+        use rebook_publication::PublicationError;
+        let path = href.path();
+        let bytes = self
+            .resources
+            .lock()
+            .ok()
+            .and_then(|resources| resources.get(path).cloned())
+            .ok_or_else(|| PublicationError::ResourceNotFound(path.to_string()))?;
+        let media_type = if path.starts_with("images/") || path == "cover.jpg" {
+            match path.rsplit('.').next().unwrap_or("") {
+                "png" => "image/png",
+                "gif" => "image/gif",
+                "webp" => "image/webp",
+                "svg" => "image/svg+xml",
+                _ => "image/jpeg",
+            }
+        } else {
+            "application/octet-stream"
+        };
+        Ok(rebook_publication::Resource {
+            href: href.resource_url(),
+            media_type: media_type.into(),
+            bytes,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1664,21 +1798,124 @@ mod tests {
         assert!(id.contains('h'));
     }
 
+    fn online_fixture() -> (BookInfo, Vec<ChapterMeta>, Vec<u8>) {
+        let info = BookInfo {
+            book_id: "123456".into(),
+            title: "测试书".into(),
+            author: "作者甲/作者乙".into(),
+            cover: "https://example.invalid/cover.jpg".into(),
+            intro: String::new(),
+            format: "epub".into(),
+            sold_out: false,
+        };
+        let chapters = vec![
+            ChapterMeta { chapter_uid: 11, chapter_idx: 0, title: "第一章".into(), level: 1, word_count: 1000 },
+            ChapterMeta { chapter_uid: 22, chapter_idx: 1, title: "第二章".into(), level: 1, word_count: 2000 },
+        ];
+        (info, chapters, vec![1, 2, 3, 4])
+    }
+
     #[test]
-    fn epub_contains_mimetype_and_package() {
-        let epub = build_epub(
-            "测试书",
-            &["作者".into()],
-            "zh-CN",
-            None,
-            &[("第一章".into(), "<p>你好，世界。</p>".into())],
-            &BTreeMap::new(),
+    fn online_source_builds_lazy_toc_and_cover_resource() {
+        use rebook_publication::BookSource;
+        let (info, chapters, cover) = online_fixture();
+        let source = WereadOnlineSource::new(
+            std::path::PathBuf::from("unused"),
+            info.book_id.clone(),
+            "weread-123456".into(),
+            &info,
+            &chapters,
+            Some(cover.clone()),
         )
         .unwrap();
-        assert!(epub.starts_with(b"PK"));
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(epub)).unwrap();
-        assert!(archive.by_name("mimetype").is_ok());
-        assert!(archive.by_name("OEBPS/content.opf").is_ok());
-        assert!(archive.by_name("OEBPS/chapter_0.xhtml").is_ok());
+        assert_eq!(source.book().id.as_str(), "weread-123456");
+        assert_eq!(source.book().metadata.title, "测试书");
+        assert_eq!(source.book().metadata.authors, vec!["作者甲", "作者乙"]);
+        assert_eq!(source.book().sections.len(), 2);
+        assert_eq!(source.book().table_of_contents.len(), 2);
+        assert_eq!(source.book().table_of_contents[1].label, "第二章");
+        assert_eq!(source.book().sections[1].href.path(), "chapter_1.xhtml");
+        // The online source must not materialize any files for the book.
+        assert!(source.cache.lock().unwrap().is_empty());
+        let cover = source.resource(&rebook_publication::PublicationUrl::parse("cover.jpg").unwrap()).unwrap();
+        assert_eq!(&*cover.bytes, &[1, 2, 3, 4]);
+        assert_eq!(cover.media_type, "image/jpeg");
     }
+
+    #[test]
+    fn online_locator_follows_weread_progress_and_mapping() {
+        let (info, chapters, cover) = online_fixture();
+        let source = std::sync::Arc::new(
+            WereadOnlineSource::new(
+                std::path::PathBuf::from("unused"),
+                info.book_id.clone(),
+                "weread-123456".into(),
+                &info,
+                &chapters,
+                Some(cover),
+            )
+            .unwrap(),
+        );
+        let book = WereadOnlineBook {
+            raw_book_id: info.book_id.clone(),
+            publication_id: "weread-123456".into(),
+            info,
+            chapters,
+            cover: Some(vec![1, 2, 3, 4]),
+            progress: Some(ReadPosition {
+                chapter_uid: 22,
+                chapter_idx: 1,
+                offset: 500,
+                summary: String::new(),
+                progress: 60.0,
+            }),
+            source,
+        };
+        let locator = book.remote_locator().unwrap();
+        assert_eq!(locator.href.path(), "chapter_1.xhtml");
+        assert_eq!(locator.progression, Some(0.25));
+        assert_eq!(locator.total_progression, Some(0.6));
+        let mapping = book.mapping();
+        assert_eq!(mapping.book_id, "123456");
+        assert_eq!(mapping.chapter_uids, vec![11, 22]);
+        assert!(mapping.title.is_empty() || mapping.title == "测试书");
+    }
+
+    #[test]
+    fn online_mapping_is_stored_as_metadata_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (info, chapters, cover) = online_fixture();
+        let source = std::sync::Arc::new(
+            WereadOnlineSource::new(
+                dir.path().to_path_buf(),
+                info.book_id.clone(),
+                "weread-123456".into(),
+                &info,
+                &chapters,
+                Some(cover),
+            )
+            .unwrap(),
+        );
+        let book = WereadOnlineBook {
+            raw_book_id: info.book_id.clone(),
+            publication_id: "weread-123456".into(),
+            info,
+            chapters,
+            cover: None,
+            progress: None,
+            source,
+        };
+        save_online_mapping(dir.path(), &book.publication_id, &book.mapping());
+        let entries: BTreeMap<String, WereadBookMapping> =
+            serde_json::from_slice(&std::fs::read(dir.path().join("mapping.json")).unwrap()).unwrap();
+        assert_eq!(entries["weread-123456"].book_id, "123456");
+        assert_eq!(entries["weread-123456"].chapter_uids, vec![11, 22]);
+        // Only metadata is written; no book content or EPUB file is created.
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["mapping.json".to_string()]);
+    }
+
 }
