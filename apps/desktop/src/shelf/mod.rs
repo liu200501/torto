@@ -676,7 +676,8 @@ impl ShelfFeature {
 
     pub(crate) fn open_weread_book(&mut self, book_id: &str, title: &str, author: &str) {
         let Some(store) = self.local_store.clone() else {
-            self.notice = Some("无法打开微信读书：本地同步存储未就绪".to_string());
+            self.shelf.notice = Some("无法打开微信读书：本地同步存储未就绪".to_string());
+            self.shelf.notice_dismiss_at = Some(Instant::now() + NOTICE_AUTO_DISMISS_DELAY);
             return;
         };
         self.pane.opening.begin_weread(

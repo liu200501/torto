@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1488,16 +1487,18 @@ impl WereadOnlineBook {
     pub fn load(root: &Path, book_id: &str) -> WereadResult<Self> {
         let root = root.to_path_buf();
         let book_id = book_id.to_string();
-        let loaded: WereadResult<(BookInfo, Vec<ChapterMeta>, Option<Vec<u8>>, Option<ReadPosition>)> = in_worker_thread(move || {
+        let worker_root = root.clone();
+        let worker_book_id = book_id.clone();
+        let loaded: (BookInfo, Vec<ChapterMeta>, Option<Vec<u8>>, Option<ReadPosition>) = in_worker_thread(move || {
             runtime_block_on(async move {
-                let mut client = WereadClient::new(&root)?;
-                let info = client.fetch_book_info(&book_id).await?;
-                let chapters = client.fetch_chapter_infos(&book_id).await?;
+                let mut client = WereadClient::new(&worker_root)?;
+                let info = client.fetch_book_info(&worker_book_id).await?;
+                let chapters = client.fetch_chapter_infos(&worker_book_id).await?;
                 if chapters.is_empty() {
                     return Err(WereadError::new(-1, "没有获取到这本书的目录"));
                 }
                 let cover = client.fetch_bytes(&info.cover).await;
-                let progress = client.fetch_progress(&book_id).await.ok().flatten();
+                let progress = client.fetch_progress(&worker_book_id).await.ok().flatten();
                 Ok((info, chapters, cover, progress))
             })
         })?;
@@ -1682,10 +1683,10 @@ impl WereadOnlineSource {
         let root = self.root.clone();
         let raw_book_id = self.raw_book_id.clone();
         let format = self.format.clone();
-        let meta = meta.clone();
+        let meta_for_fetch = meta.clone();
         let content: OnlineChapterContent = in_worker_thread(move || {
             runtime_block_on(async move {
-                fetch_online_chapter_content(&root, &raw_book_id, &format, &meta).await
+                fetch_online_chapter_content(&root, &raw_book_id, &format, &meta_for_fetch).await
             })
         })
         .map_err(|error| PublicationError::Io(error.to_string()))?;
@@ -1838,7 +1839,7 @@ mod tests {
         // The online source must not materialize any files for the book.
         assert!(source.cache.lock().unwrap().is_empty());
         let cover = source.resource(&rebook_publication::PublicationUrl::parse("cover.jpg").unwrap()).unwrap();
-        assert_eq!(&*cover.bytes, &[1, 2, 3, 4]);
+        assert_eq!(cover.bytes.as_ref(), &[1, 2, 3, 4]);
         assert_eq!(cover.media_type, "image/jpeg");
     }
 
