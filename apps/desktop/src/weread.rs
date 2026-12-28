@@ -101,7 +101,7 @@ fn run_task(root: &Path, task: Task) -> Outcome {
             }
             Task::Shelf => Outcome::Shelf(client.fetch_shelf().await.map_err(error_text)),
             Task::Search(query) => {
-                Outcome::Search(client.search_books(&query, 20).await.map_err(error_text))
+                Outcome::Search(client.search_books(&query, 20, 0).await.map_err(error_text))
             }
             Task::Download(book_id) => {
                 Outcome::Downloaded(client.download_book(&book_id).await.map_err(error_text))

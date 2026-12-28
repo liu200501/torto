@@ -2913,7 +2913,7 @@ impl DesktopReader {
                 let sentences = rebook_app_core::focus_content::focus_sentences(&text);
                 if sentences.len() >= 2 {
                     let total_chars = text.chars().count();
-                    let anchor_offset = (block_index == focus_block_index)
+                    let anchor_offset = (focus_block_index == Some(block_index))
                         .then(|| {
                             self.focus_anchor.as_ref().filter(|anchor| {
                                 anchor.spine == range.start.spine && anchor.node == range.start.node

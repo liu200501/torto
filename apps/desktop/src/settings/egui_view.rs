@@ -2322,6 +2322,7 @@ mod tests {
             spread: preferences.spread,
             reading_mode: preferences.reading_mode,
             focus_style: preferences.focus_style,
+            focus_sentence_split: preferences.focus_sentence_split,
             open_books_in_new_window: preferences.open_books_in_new_window,
             hide_cursor_in_focus_mode: preferences.hide_cursor_in_focus_mode,
             interface_typography: preferences.interface_typography,

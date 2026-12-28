@@ -12393,7 +12393,6 @@ mod reference_suggestion_label_tests {
                     configured_typesetting: Default::default(),
                     focus_style: crate::preferences::FocusStyle::default(),
                     focus_sentence_split: true,
-                focus_sentence_split: true,
                     hide_cursor_in_focus_mode: false,
                     selection_granularity: SelectionGranularity::Paragraph,
                     shortcuts: ShortcutPreferences::default(),

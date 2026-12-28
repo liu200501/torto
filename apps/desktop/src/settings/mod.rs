@@ -526,6 +526,7 @@ impl SettingsFeature {
                 spread: self.applied.spread,
                 reading_mode: self.applied.reading_mode,
                 focus_style: self.applied.focus_style,
+                focus_sentence_split: self.applied.focus_sentence_split,
                 open_books_in_new_window: self.applied.open_books_in_new_window,
                 hide_cursor_in_focus_mode: self.applied.hide_cursor_in_focus_mode,
                 theme: self.applied.theme,

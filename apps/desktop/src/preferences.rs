@@ -1103,10 +1103,6 @@ fn default_typesetting() -> ReaderTypesetting {
     ReaderTypesetting::unified()
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum StoredReadingMode {
@@ -1425,6 +1421,7 @@ mod tests {
             spread: SpreadMode::Single,
             reading_mode: ReadingMode::Focus,
             focus_style: FocusStyle::SurroundingDim,
+            focus_sentence_split: true,
             open_books_in_new_window: true,
             hide_cursor_in_focus_mode: true,
             theme: AppTheme::Dark,

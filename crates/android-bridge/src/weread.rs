@@ -207,7 +207,7 @@ impl MobileCore {
         let root = weread_root(&self.root);
         in_runtime(async move {
             let mut client = WereadClient::new(root).map_err(error)?;
-            let books = client.search_books(&query, 20).await.map_err(error)?;
+            let books = client.search_books(&query, 20, 0).await.map_err(error)?;
             Ok(books
                 .into_iter()
                 .map(|b| WereadShelfItem {

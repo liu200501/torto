@@ -768,7 +768,7 @@ impl ShelfFeature {
         &mut self,
         remote: crate::library::RemoteLibraryBook,
     ) -> Result<bool, String> {
-        let added = self.library.import_remote(remote).map_err(|error| error.to_string())?;
+        let added = self.shelf.library.import_remote(remote).map_err(|error| error.to_string())?;
         if added {
             self.refresh_read_activity();
         }
