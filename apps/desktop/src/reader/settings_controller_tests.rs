@@ -161,7 +161,7 @@ fn unchanged_settings_keep_prepared_pages_focus_units_and_restore_target() {
     let (mut reader, _, range) = crate::reader::semantic_layout::tests::fixture();
     let style = reader.reader.style();
     let mut settings = AppliedSettings {
-        focus_sentence_split: true,
+        focus_sentence_split: false,
         spread: style.spread,
         reading_mode: reader.reading_mode,
         focus_style: reader.focus_style,

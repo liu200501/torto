@@ -352,7 +352,7 @@ mod tests {
         let (mut reader, _, _) = crate::reader::semantic_layout::tests::fixture();
         let preferences = ReaderPreferences::default();
         let mut settings = crate::settings::AppliedSettings {
-            focus_sentence_split: true,
+            focus_sentence_split: false,
             spread: preferences.spread,
             reading_mode: ReadingMode::Classic,
             focus_style: preferences.focus_style,

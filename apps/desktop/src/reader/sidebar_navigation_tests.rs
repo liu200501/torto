@@ -552,7 +552,7 @@ fn source_reader(
 
             configured_typesetting: Default::default(),
             focus_style: crate::preferences::FocusStyle::default(),
-            focus_sentence_split: true,
+            focus_sentence_split: false,
             hide_cursor_in_focus_mode: false,
             selection_granularity: SelectionGranularity::Free,
             shortcuts: ShortcutPreferences::default(),
