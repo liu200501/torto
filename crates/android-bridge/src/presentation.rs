@@ -50,15 +50,21 @@ pub(crate) fn controls(s: &mut ReaderState) -> Result<Vec<ReadingControl>> {
     let mut controls = for_ranges(s, &ranges)?;
     let candidates = sentence_candidates(s, &ranges)?;
     if !candidates.is_empty() {
+        let mut source_ranges = candidates
+            .iter()
+            .map(|(range, _, _)| range.clone())
+            .collect::<Vec<_>>();
+        // In sentence focus, consecutive sentences share one paragraph control;
+        // remember the focused sentence so an action queued before a turn is stale.
+        if s.focus()
+            && let Some(focused) = ranges.first().cloned()
+            && !source_ranges.contains(&focused)
+        {
+            source_ranges.push(focused);
+        }
         controls.push(ReadingControl {
             kind: "sentences".into(),
-            source: serde_json::to_string(
-                &candidates
-                    .iter()
-                    .map(|(range, _, _)| range)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(error)?,
+            source: serde_json::to_string(&source_ranges).map_err(error)?,
             active: candidates.iter().all(|(_, _, active)| *active),
         });
     }
