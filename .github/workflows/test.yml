@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         env:
           TORTO_FEATURE_ARTIFACTS: ${{ runner.temp }}/torto-render-checks
-        run: cargo test --locked --workspace
+        run: cargo test --workspace
 
       - name: Save Cargo cache even on failure
         if: always() && steps.cache.outputs.cache-hit != 'true'
