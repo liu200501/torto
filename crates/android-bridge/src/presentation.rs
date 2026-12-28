@@ -16,9 +16,13 @@ pub(crate) fn controls(s: &mut ReaderState) -> Result<Vec<ReadingControl>> {
             .iter()
             .find(|u| {
                 s.focus_anchor.as_ref().is_some_and(|a| {
-                    u.ranges
-                        .iter()
-                        .any(|r| r.start.spine == a.start.spine && r.start.node == a.start.node)
+                    u.ranges.iter().any(|r| {
+                        r.start.spine == a.start.spine
+                            && r.start.node == a.start.node
+                            && (!u.sentence
+                                || (r.start.text_offset <= a.start.text_offset
+                                    && a.start.text_offset < r.end.text_offset))
+                    })
                 })
             })
             .map(|u| u.ranges.clone())
