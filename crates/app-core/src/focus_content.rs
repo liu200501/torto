@@ -199,7 +199,7 @@ pub fn units_in_ranges(
     unified: bool,
     allowed: Option<&[SourceRange]>,
 ) -> Vec<Unit> {
-    units_in_ranges_with_options(blocks, unified, allowed, true)
+    units_in_ranges_with_options(blocks, unified, allowed, false)
 }
 
 /// Same as [`units_in_ranges`], with an explicit sentence-focus switch.
