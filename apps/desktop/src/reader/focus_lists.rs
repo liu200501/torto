@@ -57,6 +57,10 @@ pub(super) fn group(
     let mut output = Vec::new();
     let mut units = units.into_iter().peekable();
     while let Some(unit) = units.next() {
+        if unit.sentence {
+            output.push(unit);
+            continue;
+        }
         let key = |u: &FocusUnit| (u.range.start.spine.clone(), u.range.start.node.clone());
         let Some(&id) = membership.get(&key(&unit)) else {
             output.push(unit);
@@ -65,7 +69,7 @@ pub(super) fn group(
         let mut parts = vec![unit];
         while units
             .peek()
-            .is_some_and(|u| membership.get(&key(u)) == Some(&id))
+            .is_some_and(|u| !u.sentence && membership.get(&key(u)) == Some(&id))
         {
             parts.push(units.next().unwrap());
         }

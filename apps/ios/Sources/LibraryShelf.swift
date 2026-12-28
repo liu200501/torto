@@ -9,6 +9,7 @@ struct LibraryShelf: View {
     @AppStorage("shelf.directory") private var directory = false
     @State private var searching = false
     @State private var assigning = false
+    @State private var wereadOpen = false
     @State private var query = ""
     @AppStorage("shelf.filter") private var savedFilter = "all"
     @AppStorage("shelf.group") private var groupID: String?
@@ -98,6 +99,17 @@ struct LibraryShelf: View {
         .onChange(of: ready ? ids : nil) { _, ids in if let ids { selection.formIntersection(ids) } }
         .onChange(of: group?.id) { _, id in if id == nil { groupID = nil; finishSelection() } }
         .sheet(isPresented: $assigning) { assignment }
+        .sheet(isPresented: $wereadOpen) { WereadView(library: library) }
+        .overlay(alignment: .bottomTrailing) {
+            if group == nil && !searching && !selecting {
+                Button { wereadOpen = true } label: {
+                    Label(mobileText("微信读书", "WeRead"), systemImage: "book")
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+                .background(palette.surface, in: Capsule())
+                .padding(16)
+            }
+        }
         .alert(editing == nil ? mobileText("新建分组", "New group") : mobileText("修改名称", "Rename group"), isPresented: $naming) {
             TextField(mobileText("分组名称", "Group name"), text: $groupName)
             Button(mobileText("保存", "Save")) {

@@ -704,6 +704,7 @@ class ReaderModel(application: Application) : AndroidViewModel(application) {
     // Caller runs on the I/O dispatcher; provider metadata is never queried by painting.
     private fun documentName(uri:Uri,fallback:String):String = getApplication<Application>().contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {cursor->if(cursor.moveToFirst())cursor.getString(0) else null}?.takeIf {it.isNotBlank()} ?: fallback
     fun importBook(uri: Uri) = importBooks(listOf(uri))
+    fun reloadBooksFromCore() = runOperation { mutable.update { it.copy(books = core.books()) } }
     private val stopImport = java.util.concurrent.atomic.AtomicBoolean()
     fun cancelFolderImport() {
         stopImport.set(true)

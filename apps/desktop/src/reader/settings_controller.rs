@@ -498,6 +498,11 @@ impl DesktopReader {
                     self.focus_style = settings.focus_style;
                     self.bump_scene_revision();
                 }
+                if self.focus_sentence_split != settings.focus_sentence_split {
+                    self.focus_sentence_split = settings.focus_sentence_split;
+                    self.focus_units_ready = false;
+                    self.bump_scene_revision();
+                }
                 if self.hide_cursor_in_focus_mode != settings.hide_cursor_in_focus_mode {
                     self.cursor_last_activity = std::time::Instant::now();
                 }

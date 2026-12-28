@@ -29,6 +29,7 @@ mod statistics;
 mod sync;
 mod ui;
 mod updater;
+mod weread;
 
 use std::env;
 use std::io;

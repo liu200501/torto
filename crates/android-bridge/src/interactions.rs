@@ -115,7 +115,12 @@ pub(crate) fn focus_specs(s:&mut ReaderState)->Result<Vec<rebook_app_core::focus
     let blocks=s.session.current_reading_unit_content().map_err(error)?.into_iter()
         .flat_map(|(_,section)|section.blocks).collect::<Vec<_>>();
     let allowed=s.session.current_reading_unit_source_ranges().map_err(error)?;
-    Ok(rebook_app_core::focus_content::units_in_ranges(&blocks,true,Some(&allowed)))
+    Ok(rebook_app_core::focus_content::units_in_ranges_with_options(
+        &blocks,
+        true,
+        Some(&allowed),
+        s.options.focus_sentence_split,
+    ))
 }
 pub(crate) fn focus_units_on(specs:&[rebook_app_core::focus_content::Unit],display:&rebook_renderer::PageDisplayList)->Vec<FocusUnit> {
     fn rects(rects:impl IntoIterator<Item=kurbo::Rect>)->Vec<Rect> {rects.into_iter().map(|r|Rect {

@@ -629,6 +629,7 @@ pub(crate) fn open_reader_staged(
 
             configured_typesetting: reader_preferences.typesetting,
             focus_style: reader_preferences.focus_style,
+            focus_sentence_split: reader_preferences.focus_sentence_split,
             hide_cursor_in_focus_mode: reader_preferences.hide_cursor_in_focus_mode,
             selection_granularity: reader_preferences.selection_granularity,
             shortcuts: reader_preferences.shortcuts,
@@ -944,6 +945,7 @@ pub(super) struct DesktopReader {
 
     configured_typesetting: ReaderTypesetting,
     focus_style: FocusStyle,
+    focus_sentence_split: bool,
     hide_cursor_in_focus_mode: bool,
     cursor_last_pos: Option<egui::Pos2>,
     cursor_last_activity: Instant,
@@ -1066,6 +1068,8 @@ struct ScrollQuoteBridge {
 #[derive(Clone)]
 struct FocusUnit {
     media_key: Option<rebook_publication::media_references::MediaKey>,
+    /// Sentence-level focus unit produced by punctuation splitting.
+    sentence: bool,
     list_group: Option<Arc<focus_lists::ListGroup>>,
     range: SourceRange,
     paint_ranges: Vec<SourceRange>,
@@ -1093,6 +1097,43 @@ struct FocusFootnote {
     number: u32,
     citation: Option<(SourceRange, u32)>,
     text: String,
+}
+
+/// Maps one punctuation-delimited sentence inside a paragraph back to a
+/// source range. Character offsets are scaled proportionally so paragraphs
+/// with footnote markers or inline media still map inside the block.
+fn focus_sentence_source_range(
+    block: &SourceRange,
+    text_chars: usize,
+    sentence: rebook_app_core::focus_content::FocusSentence,
+) -> Option<SourceRange> {
+    let source_len = block.end.text_offset.checked_sub(block.start.text_offset)?;
+    if text_chars == 0 || source_len == 0 || sentence.start >= sentence.end {
+        return None;
+    }
+    let total = text_chars as u64;
+    let start = block.start.text_offset + (sentence.start as u64 * source_len) / total;
+    let end = block.start.text_offset
+        + ((sentence.end as u64 * source_len).div_ceil(total)).min(source_len);
+    (end > start).then(|| SourceRange {
+        start: SourceAnchor {
+            spine: block.start.spine.clone(),
+            node: block.start.node.clone(),
+            text_offset: start,
+        },
+        end: SourceAnchor {
+            spine: block.end.spine.clone(),
+            node: block.end.node.clone(),
+            text_offset: end,
+        },
+    })
+}
+
+fn focus_ranges_overlap(a: &SourceRange, b: &SourceRange) -> bool {
+    a.start.spine == b.start.spine
+        && a.start.node == b.start.node
+        && a.start.text_offset < b.end.text_offset
+        && b.start.text_offset < a.end.text_offset
 }
 
 impl FocusFootnote {
@@ -2863,6 +2904,115 @@ impl DesktopReader {
                 Block::Table(table) => table_block_markdown(table),
                 _ => text.clone(),
             };
+            if self.focus_sentence_split
+                && !is_image
+                && list_depth.is_none()
+                && !structured_activation
+                && matches!(block, Block::Text(text) if text.kind == TextBlockKind::Paragraph)
+            {
+                let sentences = rebook_app_core::focus_content::focus_sentences(&text);
+                if sentences.len() >= 2 {
+                    let total_chars = text.chars().count();
+                    let anchor_offset = (block_index == focus_block_index)
+                        .then(|| {
+                            self.focus_anchor.as_ref().filter(|anchor| {
+                                anchor.spine == range.start.spine && anchor.node == range.start.node
+                            })
+                        })
+                        .flatten()
+                        .map(|anchor| anchor.text_offset);
+                    let mut created = 0usize;
+                    let mut sentence_units: Vec<FocusUnit> = Vec::new();
+                    for (sentence_index, sentence) in sentences.iter().enumerate() {
+                        let Some(sub_range) = focus_sentence_source_range(&range, total_chars, *sentence) else {
+                            continue;
+                        };
+                        let sub_text = rebook_app_core::focus_content::focus_sentence_text(&text, *sentence);
+                        if sub_text.trim().is_empty() {
+                            continue;
+                        }
+                        let sub_paint = vec![sub_range.clone()];
+                        let geometry_ranges = focus_unit_geometry_ranges(
+                            units.is_empty() && sentence_units.is_empty(),
+                            &leading_heading_ranges,
+                            &sub_paint,
+                        );
+                        let Some((sub_rect, mut sub_position)) =
+                            focus_unit_geometry(layout, &geometry_ranges)
+                        else {
+                            continue;
+                        };
+                        if sub_position.section_index != source_section_index {
+                            if let Some((_, body_position)) =
+                                focus_unit_geometry(layout, &sub_paint)
+                            {
+                                sub_position = body_position;
+                            }
+                        }
+                        let heading_rect = if sentence_index == 0 {
+                            focus_unit_geometry(layout, &pending_heading_ranges).map(|(rect, _)| rect)
+                        } else {
+                            None
+                        };
+                        let sentence_footnotes = footnotes
+                            .iter()
+                            .filter(|note| {
+                                let has_range = note.owner.is_some() || note.citation.is_some();
+                                if !has_range {
+                                    return sentence_index == 0;
+                                }
+                                note.owner.iter().any(|owner| {
+                                    focus_ranges_overlap(owner, &sub_range)
+                                }) || note.citation.iter().any(|(citation, _)| {
+                                    focus_ranges_overlap(citation, &sub_range)
+                                })
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let target_reached = first_unit_after_anchor.is_none()
+                            && match focus_block_index {
+                                Some(target) if target == block_index => anchor_offset.is_some_and(|offset| {
+                                    offset >= sub_range.start.text_offset
+                                        && offset < sub_range.end.text_offset
+                                }),
+                                Some(target) => block_index >= target,
+                                None => false,
+                            };
+                        let unit = FocusUnit {
+                            media_key: None,
+                            sentence: true,
+                            list_group: None,
+                            range: sub_range,
+                            paint_ranges: sub_paint,
+                            structure_ranges: Vec::new(),
+                            text: sub_text.clone(),
+                            clipboard_text: sub_text,
+                            position: sub_position,
+                            rect: sub_rect,
+                            is_image: false,
+                            image_rect: None,
+                            caption_rect: None,
+                            heading_rect,
+                            is_table: false,
+                            rectangular_activation: false,
+                            structured_activation: false,
+                            rectangular_activation_rect: None,
+                            footnotes: sentence_footnotes,
+                        };
+                        if target_reached {
+                            first_unit_after_anchor = Some(units.len() + sentence_units.len());
+                        }
+                        sentence_units.push(unit);
+                        created += 1;
+                    }
+                    if created > 0 {
+                        pending_heading_ranges.clear();
+                        active_list_root = None;
+                        units.extend(sentence_units);
+                        continue;
+                    }
+                }
+            }
             let geometry_ranges = focus_unit_geometry_ranges(
                 units.is_empty(),
                 &leading_heading_ranges,
@@ -2922,6 +3072,7 @@ impl DesktopReader {
             } else { None };
             let unit = FocusUnit {
                 media_key,
+                sentence: false,
                 list_group: None,
                 range,
                 paint_ranges,
@@ -3686,6 +3837,7 @@ struct DesktopReaderResources {
 
     configured_typesetting: ReaderTypesetting,
     focus_style: FocusStyle,
+    focus_sentence_split: bool,
     hide_cursor_in_focus_mode: bool,
     selection_granularity: SelectionGranularity,
     shortcuts: ShortcutPreferences,
@@ -4471,6 +4623,7 @@ impl DesktopReader {
 
             configured_typesetting,
             focus_style,
+            focus_sentence_split,
             hide_cursor_in_focus_mode,
             selection_granularity,
             shortcuts,
@@ -4651,6 +4804,7 @@ impl DesktopReader {
 
             configured_typesetting,
             focus_style,
+            focus_sentence_split,
             hide_cursor_in_focus_mode,
             cursor_last_pos: None,
             cursor_last_activity: Instant::now(),
@@ -6483,6 +6637,7 @@ mod tests {
         let caption_range = range("caption", 18);
         let mut image = FocusUnit {
             media_key: None,
+            sentence: false,
             list_group: None,
             range: image_range.clone(),
             paint_ranges: vec![image_range],
@@ -6507,6 +6662,7 @@ mod tests {
         };
         let caption = FocusUnit {
             media_key: None,
+            sentence: false,
             list_group: None,
             range: caption_range.clone(),
             paint_ranges: vec![caption_range.clone()],
@@ -6556,6 +6712,7 @@ mod tests {
         };
         FocusUnit {
             media_key: None,
+            sentence: false,
             list_group: None,
             range: SourceRange {
                 start: anchor.clone(),
@@ -6847,6 +7004,7 @@ mod tests {
         };
         let unit = |node: &str, text: &str, y: f32| FocusUnit {
             media_key: None,
+            sentence: false,
             list_group: None,
             range: range(node),
             paint_ranges: vec![range(node)],
@@ -6920,6 +7078,7 @@ mod tests {
         };
         let units = ["previous", "target"].map(|node| FocusUnit {
             media_key: None,
+            sentence: false,
             list_group: None,
             range: range(node),
             paint_ranges: vec![range(node)],

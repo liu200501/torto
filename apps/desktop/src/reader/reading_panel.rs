@@ -525,6 +525,23 @@ impl DesktopReader {
             if let Some(style) = self.focus_style_selector(ui) {
                 self.edit_profiles(|t| t.draft.focus = style);
             }
+            ui.add_space(LAYOUT_ROW_EXTRA_GAP);
+            let mut sentence_split = self.panel.profiles.draft.focus_sentence_split;
+            let help = l.text(
+                "开启后专注模式按标点逐句前进，只高亮文字，不包含标点；关闭则按段落前进。",
+                "Step through punctuation-delimited sentences and highlight words only; turn off to step by paragraph.",
+            );
+            let changed = switch_row(
+                ui,
+                l.text("按句专注", "Sentence focus"),
+                help,
+                &mut sentence_split,
+                None,
+                |_| {},
+            );
+            if changed {
+                self.edit_profiles(|t| t.draft.focus_sentence_split = sentence_split);
+            }
         } else if paginated {
             ui.add_space(LAYOUT_ROW_EXTRA_GAP);
             let label = if fixed {

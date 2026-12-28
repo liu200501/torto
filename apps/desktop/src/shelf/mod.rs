@@ -126,6 +126,7 @@ pub(crate) struct ShelfFeature {
     open_feedback_shortcut: crate::preferences::ShortcutBindings,
     settings_requested: bool,
     feedback_requested: bool,
+    weread_requested: bool,
     read_activity: ReadingActivity,
     view_cache: ShelfViewCache,
     refresh_generation: u64,
@@ -587,6 +588,7 @@ impl ShelfFeature {
                 .open_feedback,
             settings_requested: false,
             feedback_requested: false,
+            weread_requested: false,
             read_activity: ReadingActivity::default(),
             view_cache: ShelfViewCache::default(),
             refresh_generation: 0,
@@ -757,6 +759,22 @@ impl ShelfFeature {
     pub(crate) fn take_settings_request(&mut self) -> bool {
         std::mem::take(&mut self.settings_requested)
     }
+
+    pub(crate) fn take_weread_request(&mut self) -> bool {
+        std::mem::take(&mut self.weread_requested)
+    }
+
+    pub(crate) fn import_weread_book(
+        &mut self,
+        remote: crate::library::RemoteLibraryBook,
+    ) -> Result<bool, String> {
+        let added = self.library.import_remote(remote).map_err(|error| error.to_string())?;
+        if added {
+            self.refresh_read_activity();
+        }
+        Ok(added)
+    }
+
 
     pub(crate) fn take_feedback_request(&mut self) -> bool {
         std::mem::take(&mut self.feedback_requested)
@@ -2428,6 +2446,19 @@ impl ShelfFeature {
                     self.shelf.sidebar_expanded = !self.shelf.sidebar_expanded;
                 }
                 self.persist_shelf_ui_state();
+            }
+
+            if rail_btn(
+                ui,
+                Icon::Globe,
+                None,
+                false,
+                self.language.text("微信读书", "WeRead").into(),
+            )
+            .clicked()
+                && !interaction_blocked
+            {
+                self.weread_requested = true;
             }
 
             let stats_active = self.statistics.open;

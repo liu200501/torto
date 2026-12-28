@@ -350,6 +350,7 @@ impl DesktopReader {
         if let Err(error) = store.save_progress(&self.book_id, &locator) {
             tracing::warn!(%error, book_id = %self.book_id, "failed to persist reading progress");
         }
+        crate::weread::report_reader_progress(&self.book_id, &locator);
     }
 
     pub(crate) fn progress_locator(&self) -> rebook_publication::LocatorV1 {

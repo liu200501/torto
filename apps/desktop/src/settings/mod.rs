@@ -29,6 +29,7 @@ pub(crate) struct AppliedSettings {
     pub(crate) spread: SpreadMode,
     pub(crate) reading_mode: ReadingMode,
     pub(crate) focus_style: FocusStyle,
+    pub(crate) focus_sentence_split: bool,
     pub(crate) open_books_in_new_window: bool,
     pub(crate) hide_cursor_in_focus_mode: bool,
     pub(crate) interface_typography: InterfaceTypography,
@@ -146,6 +147,7 @@ impl SettingsFeature {
             spread: preferences.spread,
             reading_mode: preferences.reading_mode,
             focus_style: preferences.focus_style,
+            focus_sentence_split: preferences.focus_sentence_split,
             open_books_in_new_window: preferences.open_books_in_new_window,
             hide_cursor_in_focus_mode: preferences.hide_cursor_in_focus_mode,
             interface_typography: preferences.interface_typography,
@@ -564,6 +566,7 @@ impl SettingsFeature {
             spread: self.applied.spread,
             reading_mode: self.applied.reading_mode,
             focus_style: self.applied.focus_style,
+            focus_sentence_split: self.applied.focus_sentence_split,
             open_books_in_new_window: self.applied.open_books_in_new_window,
             hide_cursor_in_focus_mode: self.applied.hide_cursor_in_focus_mode,
             theme: self.applied.theme,
@@ -638,10 +641,12 @@ impl SettingsFeature {
             v.mode=preferences.reading_mode;
             v.typography.clone_from(&preferences.typography);
             v.focus=preferences.focus_style;
+            v.focus_sentence_split=preferences.focus_sentence_split;
             v.paper=preferences.reader_theme.unwrap_or(crate::preferences::ReaderTheme::Light);
         }
         let values_unchanged = profiles==self.profiles && preferences.spread == self.applied.spread
             && preferences.reading_mode == self.applied.reading_mode
+            && preferences.focus_sentence_split == self.applied.focus_sentence_split
             && preferences.open_books_in_new_window == self.applied.open_books_in_new_window
             && preferences.hide_cursor_in_focus_mode == self.applied.hide_cursor_in_focus_mode
             && preferences.theme == self.applied.theme
@@ -673,6 +678,7 @@ impl SettingsFeature {
         self.applied.spread = preferences.spread;
         self.applied.reading_mode = preferences.reading_mode;
         self.applied.focus_style = preferences.focus_style;
+        self.applied.focus_sentence_split = preferences.focus_sentence_split;
         self.applied.open_books_in_new_window = preferences.open_books_in_new_window;
         self.applied.hide_cursor_in_focus_mode = preferences.hide_cursor_in_focus_mode;
         self.applied.theme = preferences.theme;
@@ -708,6 +714,7 @@ impl SettingsFeature {
             spread: self.draft_spread,
             reading_mode: self.draft_reading_mode,
             focus_style: self.draft_focus_style,
+            focus_sentence_split: self.applied.focus_sentence_split,
             open_books_in_new_window: self.draft_open_books_in_new_window,
             hide_cursor_in_focus_mode: self.draft_auto_hide_cursor,
             interface_typography: self.draft_interface_typography.clone(),
@@ -786,6 +793,7 @@ impl SettingsFeature {
             spread: self.draft_spread,
             reading_mode: self.draft_reading_mode,
             focus_style: self.draft_focus_style,
+            focus_sentence_split: self.applied.focus_sentence_split,
             open_books_in_new_window: self.draft_open_books_in_new_window,
             hide_cursor_in_focus_mode: self.draft_auto_hide_cursor,
             selection_granularity: self.applied.selection_granularity,
@@ -809,6 +817,7 @@ impl SettingsFeature {
             spread: self.draft_spread,
             reading_mode: self.draft_reading_mode,
             focus_style: self.draft_focus_style,
+            focus_sentence_split: self.applied.focus_sentence_split,
             open_books_in_new_window: self.draft_open_books_in_new_window,
             hide_cursor_in_focus_mode: self.draft_auto_hide_cursor,
             interface_typography,
@@ -1278,6 +1287,7 @@ mod tests {
             spread: preferences.spread,
             reading_mode: preferences.reading_mode,
             focus_style: preferences.focus_style,
+            focus_sentence_split: preferences.focus_sentence_split,
             open_books_in_new_window: preferences.open_books_in_new_window,
             hide_cursor_in_focus_mode: preferences.hide_cursor_in_focus_mode,
             interface_typography: preferences.interface_typography,

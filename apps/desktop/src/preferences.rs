@@ -187,6 +187,8 @@ pub(crate) struct ReaderPreferences {
     pub(crate) spread: SpreadMode,
     pub(crate) reading_mode: ReadingMode,
     pub(crate) focus_style: FocusStyle,
+    /// Focus mode steps through punctuation-delimited sentences instead of paragraphs.
+    pub(crate) focus_sentence_split: bool,
     pub(crate) open_books_in_new_window: bool,
     pub(crate) hide_cursor_in_focus_mode: bool,
     pub(crate) theme: AppTheme,
@@ -205,6 +207,7 @@ impl Default for ReaderPreferences {
             spread: SpreadMode::Double,
             reading_mode: ReadingMode::Focus,
             focus_style: FocusStyle::default(),
+            focus_sentence_split: true,
             open_books_in_new_window: false,
             hide_cursor_in_focus_mode: false,
             theme: AppTheme::default(),
@@ -1084,6 +1087,8 @@ struct StoredReaderPreferences {
     reading_mode: StoredReadingMode,
     #[serde(default)]
     focus_style: FocusStyle,
+    #[serde(default = "default_true")]
+    focus_sentence_split: bool,
     #[serde(default)]
     open_books_in_new_window: bool,
     #[serde(default)]
@@ -1096,6 +1101,10 @@ struct StoredReaderPreferences {
 
 fn default_typesetting() -> ReaderTypesetting {
     ReaderTypesetting::unified()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -1277,6 +1286,7 @@ fn load_from(path: PathBuf) -> PreferencesResult<ReaderPreferences> {
         spread: stored.spread.into(),
         reading_mode: stored.reading_mode.into(),
         focus_style: stored.focus_style,
+        focus_sentence_split: stored.focus_sentence_split,
         open_books_in_new_window: stored.open_books_in_new_window,
         hide_cursor_in_focus_mode: stored.hide_cursor_in_focus_mode,
         theme: stored.theme.into(),
@@ -1318,6 +1328,7 @@ fn save_to(path: &Path, preferences: &ReaderPreferences) -> PreferencesResult<()
         spread: preferences.spread.into(),
         reading_mode: preferences.reading_mode.into(),
         focus_style: preferences.focus_style,
+        focus_sentence_split: preferences.focus_sentence_split,
         open_books_in_new_window: preferences.open_books_in_new_window,
         hide_cursor_in_focus_mode: preferences.hide_cursor_in_focus_mode,
         theme: preferences.theme.into(),

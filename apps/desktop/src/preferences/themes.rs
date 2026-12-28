@@ -15,6 +15,8 @@ pub(crate) struct Values {
     #[serde(default)]
     single_before_scroll: bool,
     pub focus: FocusStyle,
+    #[serde(default = "default_true")]
+    pub focus_sentence_split: bool,
     pub ai: bool,
     pub brightness: u8,
     pub paper: ReaderTheme,
@@ -37,6 +39,7 @@ impl Values {
             spread: p.spread,
             single_before_scroll: false,
             focus: p.focus_style,
+            focus_sentence_split: p.focus_sentence_split,
             ai,
             brightness: 100,
             paper: p.reader_theme.unwrap_or(ReaderTheme::Light),
@@ -60,6 +63,7 @@ impl Values {
         p.reading_mode = self.mode;
         p.spread = self.spread;
         p.focus_style = self.focus;
+        p.focus_sentence_split = self.focus_sentence_split;
         p.reader_theme = Some(self.paper);
     }
 }

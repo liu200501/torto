@@ -48,6 +48,7 @@ chrono = "0.4"
 directories.workspace = true
 egui = { workspace = true, features = ["serde"] }
 egui_commonmark.workspace = true
+qrcodegen = "1.8.0"
 egui_commonmark_backend.workspace = true
 egui_extras.workspace = true
 egui_system_font_provider.workspace = true

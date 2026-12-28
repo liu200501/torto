@@ -28,6 +28,7 @@ mod reflow;
 pub use presentation::ReadingControl;
 mod scroll;
 mod vertical;
+mod weread;
 
 #[derive(Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PageTurnMode {
@@ -1172,6 +1173,7 @@ fn finish_page_info(
         let locator=sync_locator(s,index,is_scroll);
         s.pending_save = None;
         s.store.save_progress(&s.book_id, &locator).map_err(error)?;
+        weread::spawn_progress_upload(&s.book_id, &locator);
     }
     let controls=presentation::controls(s)?;
     Ok(PageInfo {

@@ -49,6 +49,7 @@ pub(crate) struct DesktopApp {
     pending_custom_font_import: Option<crate::fonts::CustomImportTarget>,
     shelf: ShelfFeature,
     settings: SettingsFeature,
+    weread: crate::weread::WereadFeature,
     cloud_resume_history: rebook_app_core::sync::ResumeNoticeHistory,
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     updater: crate::updater::DesktopUpdater,
@@ -214,6 +215,7 @@ impl DesktopApp {
             pending_custom_font_import: None,
             shelf,
             settings,
+            weread: crate::weread::WereadFeature::new(),
             cloud_resume_history: Default::default(),
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             updater,
@@ -299,7 +301,10 @@ impl DesktopApp {
                     .open_feedback
                     .consume(input)
             });
-        let interaction_blocked = self.settings_visible() || self.view.feedback.is_open() || feedback_shortcut_requested;
+        let interaction_blocked = self.settings_visible()
+            || self.view.feedback.is_open()
+            || feedback_shortcut_requested
+            || self.weread.is_open();
         let plan = if self.shelf.opening_visible() {
             self.shelf.opening_ui(ui, interaction_blocked);
             if !self.shelf.opening_visible() {
@@ -361,6 +366,10 @@ impl DesktopApp {
         if settings_requested {
             self.open_settings();
         }
+        let weread_requested = self.view.reader.is_none() && self.shelf.take_weread_request();
+        if weread_requested {
+            self.weread.open();
+        }
         let feedback_requested = self.view.reader.as_mut().map_or_else(
             || self.shelf.take_feedback_request(),
             DesktopReader::take_feedback_request,
@@ -409,6 +418,7 @@ impl DesktopApp {
         if self.settings_owner == self.view.key {
             settings_overlay(ui.ctx(), &mut self.settings, self.shelf.sync_status());
         }
+        self.weread.show(ui.ctx(), &mut self.shelf);
         if let Err(error)=self.settings.flush_themes(ui.ctx()) {
             if let Some(reader)=self.view.reader.as_mut(){reader.report_settings_error(format!("保存阅读主题失败：{error}"))}
             else{tracing::warn!(%error,"theme save failed")}

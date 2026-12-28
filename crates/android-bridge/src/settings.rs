@@ -16,6 +16,8 @@ pub struct ReadingOptions {
     pub font_weight: u16,
     /// Legacy on-disk preference; paragraph structure is now controlled per focused unit.
     pub sentence_split: bool,
+    /// Focus mode steps through punctuation-delimited sentences.
+    pub focus_sentence_split: bool,
     pub translated: bool,
 }
 impl Default for ReadingOptions {
@@ -28,6 +30,7 @@ impl Default for ReadingOptions {
             monospace_font: rebook_layout::default_monospace_font().into(),
             font_weight: 400,
             sentence_split: false,
+            focus_sentence_split: true,
             translated: false,
         }
     }

@@ -33,12 +33,12 @@ exclude = [
 resolver = "3"
 
 [workspace.package]
-version = "0.12.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "AGPL-3.0-only"
-repository = "https://github.com/TortoTech/torto"
-homepage = "https://github.com/TortoTech/torto"
+repository = "https://github.com/liu200501/torto"
+homepage = "https://github.com/liu200501/torto"
 authors = ["TortoTech"]
 
 [workspace.dependencies]

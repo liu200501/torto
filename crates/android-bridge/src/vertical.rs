@@ -305,9 +305,11 @@ pub(super) fn advance(s: &mut ReaderState, delta: f32, persist: bool, velocity: 
 
 pub(super) fn flush(s: &mut ReaderState) -> Result<()> {
     if s.pending_save.take().is_some() {
+        let locator = sync_locator(s, 0, true);
         s.store
-            .save_progress(&s.book_id, &sync_locator(s, 0, true))
+            .save_progress(&s.book_id, &locator)
             .map_err(error)?;
+        crate::weread::spawn_progress_upload(&s.book_id, &locator);
     }
     Ok(())
 }

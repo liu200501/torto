@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
     var pendingDeleteThoughtIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var dismissedUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     var shelfDialogOpen by remember { mutableStateOf(false) }
+    var wereadOpen by remember { mutableStateOf(false) }
     val thoughtDragProgress = remember { mutableFloatStateOf(0f) }
     fun closeThoughtCluster() {
         thoughtClusterIds = emptyList()
@@ -500,6 +501,9 @@ class MainActivity : ComponentActivity() {
                                         acceptBack = navTarget == target,
                                         onDialogVisibleChange = { shelfDialogOpen = it },
                                     )
+                                    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.BottomEnd) {
+                                        FilledTonalButton(onClick = { wereadOpen = true }) { Text("微信读书") }
+                                    }
                                 } else ProfileScreen(state) { open("statistics") }
                             }
                         }
@@ -531,6 +535,7 @@ class MainActivity : ComponentActivity() {
             if(interaction.kind in listOf("image","formula"))MediaPreview(interaction,model::dismissInteraction)
             else if(interaction.kind in listOf("note","reference"))ReadingReferenceSheet(interaction,state.fontSize,state.dark,model,state)
         }
+        if(wereadOpen) WereadSheet({ wereadOpen = false }, { model.reloadBooksFromCore() })
         if(pendingDeleteThoughtIds.isNotEmpty()){
             val count = pendingDeleteThoughtIds.size
             AlertDialog(

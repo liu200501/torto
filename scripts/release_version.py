@@ -13,6 +13,13 @@ VERSION = re.compile(
 
 
 def workspace_version(root=ROOT):
+    """All release versions come from the root package.json."""
+    package = root / "package.json"
+    if package.is_file():
+        import json
+        version = json.loads(package.read_text(encoding="utf-8")).get("version")
+        if version:
+            return str(version)
     metadata = (root / "Cargo.toml").read_text(encoding="utf-8").split("[workspace.package]", 1)[1]
     return re.search(r'^version = "([^"]+)"', metadata, re.M).group(1)
 
@@ -34,10 +41,9 @@ def version_parts(version):
 
 
 def release_version(tag):
-    if not tag.startswith("v"):
-        raise ValueError("The release tag must start with v")
-    version_parts(tag[1:])
-    return tag[1:]
+    version = tag[1:] if tag.startswith("v") else tag
+    version_parts(version)
+    return version
 
 
 def android_version_code(version):
@@ -86,7 +92,7 @@ def main():
         version = workspace_version()
         version_parts(version)
         if args.tag and release_version(args.tag) != version:
-            raise ValueError(f"Tag {args.tag} must match workspace version v{version}")
+            raise ValueError(f"Tag {args.tag} must match package.json version {version}")
         if args.field == "macos":
             if args.plist is None:
                 raise ValueError("Expected --plist for macOS bundle metadata")

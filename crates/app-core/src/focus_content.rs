@@ -1,5 +1,7 @@
 //! Source-owned focus membership; hosts add geometry without inventing reading steps.
-use crate::reading_text::{block_focus_text, block_source_range, focus_block_paint_ranges};
+use crate::reading_text::{
+    block_focus_text, block_source_range, focus_block_paint_ranges, text_block_focus_text,
+};
 use rebook_publication::{Block, Inline, LinkRole, SourceRange, TextBlockKind};
 
 pub fn is_footnote_definition(block: &Block) -> bool {
@@ -42,6 +44,108 @@ pub struct Group {
     pub parts: usize,
 }
 
+/// One focus sentence measured in Unicode scalar offsets of the block's
+/// displayed text. Punctuation that separates sentences stays outside the
+/// range so focus highlights and annotations cover words only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusSentence {
+    pub start: usize,
+    pub end: usize,
+}
+
+fn is_focus_sentence_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '！' | '？' | '；' | '，' | '、' | '：' | '…' | '—' | '⋯'
+            | '.' | '!' | '?' | ';' | ',' | ':'
+    )
+}
+
+fn is_focus_sentence_punctuation(ch: char) -> bool {
+    is_focus_sentence_boundary(ch)
+        || matches!(
+            ch,
+            '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』' | '（' | '）' | '(' | ')'
+                | '【' | '】' | '[' | ']' | '《' | '》' | '〈' | '〉' | '"' | '\''
+        )
+}
+
+/// Splits text into sentence focus units at every punctuation mark. Text
+/// between two punctuation marks is one unit; boundary punctuation and any
+/// closing quotes/whitespace around it are skipped. A decimal point between
+/// digits does not split numbers such as `3.14`.
+pub fn focus_sentences(text: &str) -> Vec<FocusSentence> {
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let mut start = None::<usize>;
+    let mut last = 0usize;
+    let mut after_boundary = false;
+    for (index, &ch) in chars.iter().enumerate() {
+        if is_focus_sentence_boundary(ch) {
+            let decimal = ch == '.'
+                && index > 0
+                && index + 1 < chars.len()
+                && chars[index - 1].is_ascii_digit()
+                && chars[index + 1].is_ascii_digit();
+            if decimal {
+                if start.is_none() {
+                    start = Some(index);
+                }
+                last = index;
+                after_boundary = false;
+                continue;
+            }
+            if let Some(begin) = start.take() {
+                if last >= begin {
+                    out.push(FocusSentence {
+                        start: begin,
+                        end: last + 1,
+                    });
+                }
+            }
+            after_boundary = true;
+            continue;
+        }
+        if is_focus_sentence_punctuation(ch) {
+            // Quotes and brackets around a boundary belong to the punctuation
+            // gap; elsewhere they sit inside the current sentence.
+            continue;
+        }
+        if ch.is_whitespace() {
+            if after_boundary {
+                continue;
+            }
+            if start.is_some() {
+                // Keep internal spaces inside the contiguous word range.
+                continue;
+            }
+            continue;
+        }
+        if start.is_none() {
+            start = Some(index);
+        }
+        last = index;
+        after_boundary = false;
+    }
+    if let Some(begin) = start
+        && last >= begin
+    {
+        out.push(FocusSentence {
+            start: begin,
+            end: last + 1,
+        });
+    }
+    out
+}
+
+/// Text of one sentence range as a string.
+pub fn focus_sentence_text(text: &str, sentence: FocusSentence) -> String {
+    text.chars()
+        .skip(sentence.start)
+        .take(sentence.end.saturating_sub(sentence.start))
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub ranges: Vec<SourceRange>,
@@ -49,7 +153,39 @@ pub struct Unit {
     pub headings: Vec<SourceRange>,
     pub leading: bool,
     pub group: Option<Group>,
+    /// This unit is one punctuation-delimited sentence inside a paragraph.
+    pub sentence: bool,
     index: usize,
+}
+
+/// Converts a sentence range in displayed character offsets to a source range
+/// inside the paragraph block. Both offsets stay within the block's source
+/// node so selection, highlights, and geometry keep using existing paths.
+fn sentence_source_range(
+    block: &SourceRange,
+    text_chars: usize,
+    sentence: FocusSentence,
+) -> Option<SourceRange> {
+    let source_len = block.end.text_offset.checked_sub(block.start.text_offset)?;
+    if text_chars == 0 || source_len == 0 || sentence.start >= sentence.end {
+        return None;
+    }
+    let total = text_chars as u64;
+    let start = block.start.text_offset + (sentence.start as u64 * source_len) / total;
+    let end = block.start.text_offset
+        + ((sentence.end as u64 * source_len).div_ceil(total)).min(source_len);
+    (end > start).then(|| SourceRange {
+        start: rebook_publication::SourceAnchor {
+            spine: block.start.spine.clone(),
+            node: block.start.node.clone(),
+            text_offset: start,
+        },
+        end: rebook_publication::SourceAnchor {
+            spine: block.end.spine.clone(),
+            node: block.end.node.clone(),
+            text_offset: end,
+        },
+    })
 }
 
 /// Flat parts retain their complete source identity across logical-page cuts.
@@ -62,6 +198,18 @@ pub fn units_in_ranges(
     blocks: &[Block],
     unified: bool,
     allowed: Option<&[SourceRange]>,
+) -> Vec<Unit> {
+    units_in_ranges_with_options(blocks, unified, allowed, true)
+}
+
+/// Same as [`units_in_ranges`], with an explicit sentence-focus switch.
+/// When enabled, ordinary prose paragraphs with two or more punctuation
+/// delimited sentences become several independent focus units.
+pub fn units_in_ranges_with_options(
+    blocks: &[Block],
+    unified: bool,
+    allowed: Option<&[SourceRange]>,
+    sentence_split: bool,
 ) -> Vec<Unit> {
     let refs = blocks.iter().collect::<Vec<_>>();
     let scopes = rebook_layout::focus_group_scopes(&refs);
@@ -137,18 +285,57 @@ pub fn units_in_ranges(
             }
             continue;
         }
+        if sentence_split
+            && matches!(block, Block::Text(text) if text.kind == TextBlockKind::Paragraph)
+            && let Block::Text(text) = block
+        {
+            let display = text_block_focus_text(text);
+            let sentences = focus_sentences(&display);
+            if sentences.len() >= 2 {
+                let total_chars = display.chars().count();
+                let mut created = 0usize;
+                for sentence in sentences {
+                    let Some(sub) = sentence_source_range(range, total_chars, sentence) else {
+                        continue;
+                    };
+                    let at = units.len();
+                    units.push(Unit {
+                        ranges: vec![sub],
+                        headings: if created == 0 {
+                            std::mem::take(&mut headings)
+                        } else {
+                            Vec::new()
+                        },
+                        leading: at == 0,
+                        group: None,
+                        sentence: true,
+                        index,
+                    });
+                    created += 1;
+                }
+                if created > 0 {
+                    root = None;
+                    continue;
+                }
+            }
+        }
         let at = units.len();
         units.push(Unit {
             ranges,
             headings: std::mem::take(&mut headings),
             leading: at == 0,
             group: None,
+            sentence: false,
             index,
         });
         root = depth.map(|depth| (at, depth));
     }
     let mut index = 0;
     while index < units.len() {
+        if units[index].sentence {
+            index += 1;
+            continue;
+        }
         let scope = scopes
             .iter()
             .find(|scope| scope.range.contains(&units[index].index));
@@ -157,7 +344,10 @@ pub fn units_in_ranges(
             continue;
         };
         let mut end = index + 1;
-        while end < units.len() && scope.range.contains(&units[end].index) {
+        while end < units.len()
+            && !units[end].sentence
+            && scope.range.contains(&units[end].index)
+        {
             end += 1;
         }
         let mut key = units[index].ranges[0].clone();
@@ -423,5 +613,34 @@ mod tests {
                 "the following prose is not part of the media group"
             );
         }
+    }
+
+    #[test]
+    fn sentences_split_at_punctuation_and_exclude_boundary_marks() {
+        let sentences = focus_sentences("今天天气很好，我们去公园散步。晚上回家吃饭！");
+        let texts = sentences
+            .iter()
+            .map(|sentence| focus_sentence_text("今天天气很好，我们去公园散步。晚上回家吃饭！", *sentence))
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["今天天气很好", "我们去公园散步", "晚上回家吃饭"]);
+        assert_eq!(focus_sentences("版本 3.14 发布了。").len(), 1);
+        assert_eq!(
+            focus_sentence_text("版本 3.14 发布了。", focus_sentences("版本 3.14 发布了。")[0]),
+            "版本 3.14 发布了"
+        );
+    }
+
+    #[test]
+    fn focus_units_step_by_sentence_and_keep_toggle() {
+        let blocks = parse("<p>第一句话，第二句话。第三句话！</p>");
+        let split = units(&blocks, true);
+        assert_eq!(split.len(), 3);
+        assert!(split.iter().all(|unit| unit.sentence));
+        assert_eq!(split[0].ranges[0].end.text_offset, 4);
+        assert_eq!(split[1].ranges[0].start.text_offset, 5);
+        assert_eq!(split[2].ranges[0].start.text_offset, 10);
+        let paragraph = units_in_ranges_with_options(&blocks, true, None, false);
+        assert_eq!(paragraph.len(), 1);
+        assert!(!paragraph[0].sentence);
     }
 }
